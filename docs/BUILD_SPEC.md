@@ -1,0 +1,530 @@
+# `loopsync` — Technical Specification & Coding Agent Build Guide
+
+> **Instructions for the Coding Agent:** Read this entire document before writing code. Your objective is to build the **Weekend MVP** of `loopsync`—an open-source, stack-agnostic, GitHub-native agent substrate (CLI + MCP server + skill/spec engine). Follow the architecture, schemas, starter code, and phased build steps below strictly. Do **not** build items listed under V1/V2 until the Weekend MVP exit criteria pass.
+
+---
+
+## 1. Mission & Core Design Laws
+
+`loopsync` generalizes the `SPEC.md` → `EXECUTION.md` → `loop` workflow of `palsync` so it works on **any** GitHub repository and **any** coding harness (Claude Code, OpenAI Codex CLI, Pi, OpenCode) without building a custom agent runtime or model router.
+
+### Non-Negotiable Invariants
+1. **Substrate, not a runtime:** `loopsync` provides repo isolation, closed-loop verification, durable on-disk state, and GitHub lifecycle automation. The user brings their own coding agent and models.
+2. **Prompts are suggestions; code is law:** Branch protection, 3-way merge drift guards, tool-output truncation, timeouts, protected-path locks, secret redaction, and verification gates MUST be enforced in compiled TypeScript code—never in system prompts.
+3. **Strict CLI + MCP parity:** Every core primitive (`probe`, `verify`, `drift`, `start`, `pr`) is defined once with a Zod input schema and exposed identically as a CLI subcommand (`loopsync <cmd>`) and an MCP stdio tool (`loopsync-mcp`).
+4. **Stack-agnostic by default:** Zero framework lock-in. Auto-detects Node, Python, Rust, Go, and Makefile repos in `<100ms`, with declarative overrides via `loopsync.json` / `loopsync.yaml`.
+5. **JSON is canonical state; Markdown is projection:** Agents corrupt Markdown checklists. `tasks.json` and verification receipts are the machine-readable source of truth; `EXECUTION.md` is a rendered human-readable view.
+
+---
+
+## 2. Architectural Research & Design Rationale
+
+### Key Lessons from 2026 Harness Benchmarks
+* **Wave-based execution beats naive "Ralph loops" and unstructured swarms:** Naive stateless loops burn tokens rediscovering repo state and miss silent shortcuts; unstructured swarms cause merge conflicts. Plan an explicit dependency DAG upfront, run independent tasks in isolated worktrees per wave, and enforce a sequential verification barrier between waves.
+* **Worker-green is not candidate-green:** Separate branches can pass local tests under incompatible assumptions. Always integrate worker commits into a single candidate commit and verify that integrated commit before advancing.
+* **Keep `AGENTS.md` compact (~100 lines):** Monolithic manuals crowd out context and rot. `AGENTS.md` acts as a routing map pointing to `INVARIANTS.md`, `docs/`, and runnable checks. Pair with `.agents/skills/<name>/SKILL.md` (read natively by Codex, Pi, OpenCode, Copilot) and a 3–5 line `CLAUDE.md` shim.
+* **Context & Prompt-Cache Engineering:**
+  * Coding agents degrade past ~40% context utilization (the "Dumb Zone"). Keep tool outputs bounded and run fresh-context waves backed by on-disk state.
+  * Exact-prefix prompt caching cuts 20-turn static-prefix input costs by 84%–89%. Keep immutable project context (`AGENTS.md`, Tier 1 probe, pinned `SPEC.md`) at the top of the prompt and append dynamic turn reminders (budgets, failure diffs) at the end. Never put timestamps or random IDs in the prefix.
+  * **Loud head-and-tail truncation:** Write 100% of raw tool output to `.loopsync/runs/<id>/logs/`. Return at most 4,000 chars (40% head / 60% tail) with an explicit `[... TRUNCATED ... full log saved to <path> ...]` banner so the agent never hallucinates over missing lines.
+* **Three-Tier Verification & System 1 Caveats:**
+  * **Tier 1 (Deterministic):** `format:check → lint → typecheck → arch-boundaries → affected-tests → full-tests → build`.
+  * **Tier 2 (Runtime/Visual — V2):** Headless Playwright CLI (`@playwright/cli`) ARIA snapshots (10x–100x smaller than raw HTML) + ephemeral server smoke tests.
+  * **Tier 3 (Independent Evidence Judge — V2):** Fast single-forward-pass System 1 models (Cloudflare Clef/Cleric, Jev) grade acceptance criteria strictly against raw artifacts (`git diff`, exit codes, logs)—never the agent's narrative. Default to **shadow mode** (`.loopsync/judge-eval.jsonl`) until calibrated (Cohen's κ ≥ 0.75, False Pass Rate ≤ 2%), with confidence-gated fallback to a cross-family frontier model.
+
+### Code-Enforced Git & `gh` CLI Safety Traps
+Every one of these traps MUST be prevented in code:
+
+| Trap | Failure Mode | Required `loopsync` Code Guard |
+| :--- | :--- | :--- |
+| Untrusted fork PR checkout | Executes malicious PR scripts/prompt injections | Check `gh pr view <P> --json isCrossRepository --jq .isCrossRepository` before fetching; abort with exit code 40 if `true`. |
+| Missing `--head` on `gh pr create` | `gh` hangs on interactive prompt in headless runs | Always `git push -u origin HEAD` first, then pass `--head <branch>` explicitly. |
+| Stdin / subshell PR body | `--body-file -` or `--body "$(cat ...)"` can post empty bodies while exiting 0 | Write Markdown to `.loopsync/runs/<id>/pr-body.md` and pass `--body-file <path>`. |
+| Detached HEAD / fork prefix | `gh pr list --head ""` drops filter; `owner:branch` returns `[]` | Assert non-empty `git branch --show-current`; strip any `owner:` prefix before querying. |
+| GraphQL `$pr: Int!` mismatch | Passing `-f pr=123` sends string `"123"` and fails | Always use `-F pr=123` for integer GraphQL variables. |
+| Worker pushes or parent reset | Workers corrupt remote branches or reset parent repo | Verify `git rev-parse --show-toplevel` matches `.loopsync/worktrees/...`; workers commit locally only; only orchestrator pushes. |
+
+---
+
+## 3. Target Repository Layout & Schemas
+
+### `loopsync` Package Layout
+```text
+loopsync/
+├── package.json
+├── tsconfig.json
+├── src/
+│   ├── bin/
+│   │   ├── loopsync.ts           # CLI entrypoint wired to action registry
+│   │   └── loopsync-mcp.ts       # MCP stdio server wired to action registry
+│   ├── actions/
+│   │   ├── define-action.ts      # Single-source Zod action helper
+│   │   ├── registry.ts           # Exports all actions (probe, verify, drift, start, pr)
+│   │   ├── probe.ts
+│   │   ├── verify.ts
+│   │   ├── drift.ts
+│   │   ├── start.ts
+│   │   └── pr.ts
+│   ├── adapters/
+│   │   ├── detector.ts           # Zero-config ecosystem detector + loopsync.json loader
+│   │   └── types.ts              # ProjectAdapter & EvidenceJudge interfaces
+│   ├── git/
+│   │   ├── drift.ts              # Side-effect-free git merge-tree --write-tree
+│   │   ├── worktree.ts           # Isolated worktree creation, zdiff3/rerere setup, cleanup
+│   │   └── github.ts             # gh CLI wrapper (issue view, fork guard, draft PR + receipt)
+│   ├── verify/
+│   │   └── tier1.ts              # Sequential runner, loud truncator, SHA-256 failure hasher
+│   ├── guards/
+│   │   └── circuit-breaker.ts    # Timeouts, 3x failure-hash abort, protected-path diff guard, secret redactor
+│   ├── harnesses/
+│   │   ├── claude.ts             # Claude Code headless launcher + --mcp-config emitter
+│   │   └── codex.ts              # Codex CLI headless launcher + sandbox flags
+│   └── state/
+│       └── store.ts              # .loopsync/runs/<id>/state.json, tasks.json, receipts
+└── bundled-skills/
+    ├── loopsync-spec/SKILL.md    # Interview -> SPEC.md + tasks.json + EXECUTION.md
+    └── loopsync-loop/SKILL.md    # Task -> verify -> commit -> receipt loop
+```
+
+### Consumer Repository Layout (Runtime State)
+* **Committed (optional):** `AGENTS.md`, `CLAUDE.md`, `INVARIANTS.md`, `loopsync.json` (or `loopsync.yaml`), `LOOPS.md`, `.agents/skills/loopsync-*/SKILL.md`.
+* **Gitignored (`.loopsync/`):**
+  * `.loopsync/runs/<run-id>/SPEC.md` — Immutable spec with YAML frontmatter (`run_id`, `issue_number`, `base_sha`, `criteria_ids`) and numbered Acceptance Criteria (`AC-1`, `AC-2`, ...).
+  * `.loopsync/runs/<run-id>/tasks.json` — Authoritative machine state (`runId`, `specSha256`, `baseBranch`, `currentWave`, `budget`, `tasks[]` with `id`, `wave`, `title`, `dependsOn`, `ownedPaths`, `status`, `attempts`, `failureHashes`, `commitSha`).
+  * `.loopsync/runs/<run-id>/EXECUTION.md` — Human-readable projection rendered from `tasks.json`.
+  * `.loopsync/runs/<run-id>/receipts/<sha>.json` — Verification receipt binding commit SHA to drift status, Tier 1 exit codes, and log paths.
+  * `.loopsync/runs/<run-id>/logs/` — Full raw disk spillover logs.
+  * `.loopsync/worktrees/<run-id>/` — Isolated git worktrees.
+
+### Declarative `loopsync.json` Schema
+```json
+{
+  "$schema": "https://loopsync.dev/schemas/loopsync.v1.json",
+  "version": 1,
+  "project": {
+    "defaultBranch": "main",
+    "adapter": "./.loopsync/custom-adapter.ts",
+    "baselinePath": ".loopsync/baseline.json"
+  },
+  "guards": {
+    "protectedPaths": [".github/workflows/**", "infra/terraform/**", "**/migrations/**", "loopsync.json", "INVARIANTS.md"],
+    "lockfiles": ["pnpm-lock.yaml", "package-lock.json", "Cargo.lock", "uv.lock"],
+    "allowExternalPrCheckout": false,
+    "allowWorkerPush": false,
+    "maxDiffFiles": 40,
+    "maxDiffLines": 2500
+  },
+  "verification": {
+    "tier1": [
+      { "id": "lint", "cmd": "pnpm lint", "timeoutSec": 120, "required": true },
+      { "id": "typecheck", "cmd": "pnpm typecheck", "timeoutSec": 180, "required": true },
+      { "id": "test", "cmd": "pnpm test --run", "timeoutSec": 300, "required": true }
+    ]
+  },
+  "circuitBreakers": {
+    "maxWaveRetries": 3,
+    "identicalFailureAbortCount": 3,
+    "maxTurnsPerTask": 25,
+    "maxTaskWallClockSec": 900,
+    "maxRunWallClockSec": 3600,
+    "maxRunUsd": 15.0,
+    "toolOutputMaxChars": 4000
+  }
+}
+```
+
+### Core TypeScript Interfaces (`src/adapters/types.ts`)
+```typescript
+export interface TruncatedCommandResult {
+  readonly id: string;
+  readonly command: string;
+  readonly exitCode: number;
+  readonly durationMs: number;
+  readonly passed: boolean;
+  readonly truncated: boolean;
+  readonly originalLines: number;
+  readonly originalChars: number;
+  readonly headTailExcerpt: string;
+  readonly fullLogPath: string;
+  readonly failureHash?: string;
+}
+
+export interface AdapterContext {
+  readonly worktreePath: string;
+  readonly baseSha: string;
+  readonly headSha: string;
+  readonly changedFiles: readonly string[];
+  readonly artifactDir: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+export interface ProjectAdapter {
+  readonly name: string;
+  detect(repoRoot: string): Promise<number>;
+  validate(ctx: AdapterContext): Promise<TruncatedCommandResult[]>;
+  test(ctx: AdapterContext, scope: "affected" | "full"): Promise<TruncatedCommandResult[]>;
+  build?(ctx: AdapterContext): Promise<TruncatedCommandResult>;
+}
+```
+
+---
+
+## 4. Starter Code (Weekend MVP Foundation)
+
+Use these five starter modules as the exact foundation for the repository.
+
+### `package.json`
+```json
+{
+  "name": "loopsync",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "loopsync": "./dist/bin/loopsync.js",
+    "loopsync-mcp": "./dist/bin/loopsync-mcp.js"
+  },
+  "scripts": {
+    "dev": "tsx src/bin/loopsync.ts",
+    "dev:mcp": "tsx src/bin/loopsync-mcp.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}
+```
+
+### `src/actions/define-action.ts`
+```typescript
+import { z, ZodTypeAny } from "zod";
+
+export interface ActionContext {
+  repoRoot: string;
+  runId?: string;
+  signal?: AbortSignal;
+}
+
+export interface ActionDefinition<TInput extends ZodTypeAny, TOutput> {
+  name: string;
+  description: string;
+  inputSchema: TInput;
+  handler: (input: z.infer<TInput>, ctx: ActionContext) => Promise<TOutput>;
+}
+
+export function defineAction<TInput extends ZodTypeAny, TOutput>(
+  def: ActionDefinition<TInput, TOutput>
+): ActionDefinition<TInput, TOutput> {
+  return def;
+}
+```
+
+### `src/adapters/detector.ts`
+```typescript
+import { access, readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export interface Tier1Check {
+  id: string;
+  cmd: string;
+  timeoutSec: number;
+  required: boolean;
+}
+
+export interface DetectedProject {
+  ecosystem: "node" | "python" | "rust" | "go" | "make" | "custom";
+  packageManager?: string;
+  checks: Tier1Check[];
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function detectProject(repoRoot: string): Promise<DetectedProject> {
+  const configPath = join(repoRoot, "loopsync.json");
+  if (await exists(configPath)) {
+    const cfg = JSON.parse(await readFile(configPath, "utf8"));
+    if (cfg.verification?.tier1?.length) {
+      return { ecosystem: "custom", checks: cfg.verification.tier1 };
+    }
+  }
+
+  const pkgPath = join(repoRoot, "package.json");
+  if (await exists(pkgPath)) {
+    const pkg = JSON.parse(await readFile(pkgPath, "utf8"));
+    const scripts = pkg.scripts ?? {};
+    const pm = (await exists(join(repoRoot, "pnpm-lock.yaml")))
+      ? "pnpm"
+      : (await exists(join(repoRoot, "bun.lock"))) || (await exists(join(repoRoot, "bun.lockb")))
+        ? "bun"
+        : (await exists(join(repoRoot, "yarn.lock")))
+          ? "yarn"
+          : "npm run";
+
+    const checks: Tier1Check[] = [];
+    for (const [id, scriptName] of [
+      ["format", "format:check"],
+      ["lint", "lint"],
+      ["typecheck", "typecheck"],
+      ["test", "test"],
+      ["build", "build"],
+    ] as const) {
+      if (scripts[scriptName]) {
+        checks.push({ id, cmd: `${pm} ${scriptName}`, timeoutSec: 180, required: true });
+      }
+    }
+    return { ecosystem: "node", packageManager: pm, checks };
+  }
+
+  if (await exists(join(repoRoot, "pyproject.toml"))) {
+    const prefix = (await exists(join(repoRoot, "uv.lock"))) ? "uv run " : "";
+    return {
+      ecosystem: "python",
+      packageManager: prefix ? "uv" : "python",
+      checks: [
+        { id: "lint", cmd: `${prefix}ruff check .`, timeoutSec: 120, required: true },
+        { id: "test", cmd: `${prefix}pytest -q`, timeoutSec: 300, required: true },
+      ],
+    };
+  }
+
+  if (await exists(join(repoRoot, "Cargo.toml"))) {
+    return {
+      ecosystem: "rust",
+      packageManager: "cargo",
+      checks: [
+        { id: "lint", cmd: "cargo clippy --all-targets -- -D warnings", timeoutSec: 180, required: true },
+        { id: "test", cmd: "cargo test", timeoutSec: 300, required: true },
+      ],
+    };
+  }
+
+  if (await exists(join(repoRoot, "go.mod"))) {
+    return {
+      ecosystem: "go",
+      packageManager: "go",
+      checks: [
+        { id: "lint", cmd: "go vet ./...", timeoutSec: 120, required: true },
+        { id: "test", cmd: "go test ./...", timeoutSec: 300, required: true },
+      ],
+    };
+  }
+
+  return {
+    ecosystem: "make",
+    packageManager: "make",
+    checks: [{ id: "test", cmd: "make test", timeoutSec: 300, required: true }],
+  };
+}
+```
+
+### `src/verify/tier1.ts`
+```typescript
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Tier1Check } from "../adapters/detector.js";
+
+export interface CommandResult {
+  id: string;
+  cmd: string;
+  exitCode: number;
+  passed: boolean;
+  durationMs: number;
+  truncated: boolean;
+  excerpt: string;
+  fullLogPath: string;
+  failureHash?: string;
+}
+
+function truncateLoudly(raw: string, fullLogPath: string, maxChars = 4000) {
+  if (raw.length <= maxChars) {
+    return { truncated: false, excerpt: raw };
+  }
+  const headSize = Math.floor(maxChars * 0.4);
+  const tailSize = maxChars - headSize;
+  const omittedChars = raw.length - maxChars;
+  const omittedLines = raw.slice(headSize, raw.length - tailSize).split("\n").length;
+
+  const excerpt = [
+    raw.slice(0, headSize),
+    `\n\n[... TRUNCATED ${omittedLines} lines / ${omittedChars} chars; full log saved to ${fullLogPath} ...]\n\n`,
+    raw.slice(raw.length - tailSize),
+  ].join("");
+
+  return { truncated: true, excerpt };
+}
+
+function hashFailure(raw: string, cwd: string): string {
+  const normalized = raw
+    .replaceAll(cwd, "<WORKTREE>")
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\dZ]*\b/g, "<TS>")
+    .replace(/\b\d+ms\b/g, "<MS>")
+    .trim();
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+}
+
+export async function runTier1Check(
+  check: Tier1Check,
+  cwd: string,
+  logDir: string,
+  maxChars = 4000
+): Promise<CommandResult> {
+  await mkdir(logDir, { recursive: true });
+  const fullLogPath = join(logDir, `${check.id}-${Date.now()}.log`);
+  const start = Date.now();
+
+  return new Promise((resolve) => {
+    const child = spawn(check.cmd, { cwd, shell: true, env: process.env });
+    const chunks: string[] = [];
+
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 500);
+    }, check.timeoutSec * 1000);
+
+    child.stdout.on("data", (d) => chunks.push(d.toString()));
+    child.stderr.on("data", (d) => chunks.push(d.toString()));
+
+    child.on("close", async (code) => {
+      clearTimeout(timer);
+      const raw = chunks.join("");
+      await writeFile(fullLogPath, raw, "utf8");
+
+      const exitCode = code ?? 1;
+      const passed = exitCode === 0;
+      const { truncated, excerpt } = truncateLoudly(raw, fullLogPath, maxChars);
+
+      resolve({
+        id: check.id,
+        cmd: check.cmd,
+        exitCode,
+        passed,
+        durationMs: Date.now() - start,
+        truncated,
+        excerpt,
+        fullLogPath,
+        failureHash: passed ? undefined : hashFailure(raw, cwd),
+      });
+    });
+  });
+}
+```
+
+### `src/git/drift.ts`
+```typescript
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export interface DriftReport {
+  status: "clean" | "conflicted";
+  treeOid?: string;
+  conflictedFiles: string[];
+}
+
+export async function checkDrift(cwd: string, targetRef = "origin/main"): Promise<DriftReport> {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["merge-tree", "--write-tree", "--no-messages", "--name-only", targetRef, "HEAD"],
+      { cwd }
+    );
+    const treeOid = stdout.trim().split("\n")[0];
+    return { status: "clean", treeOid, conflictedFiles: [] };
+  } catch (err: any) {
+    if (err.code === 1 && typeof err.stdout === "string") {
+      const lines = err.stdout.trim().split("\n").filter(Boolean);
+      return {
+        status: "conflicted",
+        treeOid: lines[0],
+        conflictedFiles: lines.slice(1),
+      };
+    }
+    throw err;
+  }
+}
+```
+
+---
+
+## 5. Step-by-Step Build Instructions (Weekend MVP)
+
+Execute these steps in order. After each step, run `npm run typecheck` and `npm test` to keep the repo green.
+
+### Step 1: Bootstrap Project & Starter Files
+1. Initialize the repo with `package.json` above and a strict ESM `tsconfig.json` (`"module": "NodeNext"`, `"moduleResolution": "NodeNext"`, `"target": "ES2022"`, `"outDir": "dist"`, `"rootDir": "src"`, `"strict": true`).
+2. Add `src/actions/define-action.ts`, `src/adapters/detector.ts`, `src/verify/tier1.ts`, `src/git/drift.ts`, and `src/adapters/types.ts`.
+3. Add support for `loopsync.yaml` in `src/adapters/detector.ts` using the `yaml` package alongside `loopsync.json`.
+
+### Step 2: Implement Circuit Breakers & Guards (`src/guards/circuit-breaker.ts`)
+1. **3x Identical Failure-Hash Abort:** Given a task's `failureHashes[]` and a new `failureHash`, return `{ abort: true, reason }` if the last 3 hashes match.
+2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified (unless `allowProtected: true`) or if `maxDiffFiles` / `maxDiffLines` is exceeded.
+3. **Secret Redactor:** Compile regexes for common tokens (`ghp_`, `gho_`, `sk-`, `AKIA`, `Bearer ` high-entropy strings) and expose `redactSecrets(text: string): string` used before writing logs, receipts, or `pr-body.md`.
+
+### Step 3: Implement Worktree & GitHub Lifecycle (`src/git/worktree.ts`, `src/git/github.ts`)
+1. **`worktree.ts`:**
+   * `createWorktree(repoRoot, branchName, baseRef)`: fetches `origin/<default>`, creates `.loopsync/worktrees/<runId>`, configures `merge.conflictStyle zdiff3` and `rerere.enabled true`, and ensures `.loopsync/` is gitignored.
+   * `assertInsideWorktree(cwd, expectedWorktreePath)`: verifies `git rev-parse --show-toplevel` matches `expectedWorktreePath`.
+2. **`github.ts`:**
+   * `checkAuthAndRepo(cwd)`: runs `gh auth status` and `gh repo view --json owner,name,defaultBranchRef`.
+   * `assertNotCrossRepoPr(cwd, prNum)`: runs `gh pr view <prNum> --json isCrossRepository --jq .isCrossRepository` and throws exit code 40 if `true`.
+   * `fetchIssue(cwd, issueNum)`: runs `gh issue view <issueNum> --json number,title,body,state,labels,comments,url`.
+   * `publishDraftPr(cwd, opts)`: verifies non-empty `git branch --show-current`, runs `git push -u origin HEAD`, writes redacted Markdown (including `Closes #<N>` and the Verification Receipt table) to `.loopsync/runs/<id>/pr-body.md`, checks `gh pr list --head <branch> --state open`, and runs `gh pr create --draft --head <branch> --base <default> --title <title> --body-file <path>` (or `gh pr edit <prNum> --body-file <path>` if already open).
+
+### Step 4: Implement State Store & Receipt Generator (`src/state/store.ts`)
+1. Implement atomic JSON read/write helpers for `.loopsync/runs/<runId>/state.json`, `tasks.json`, and `receipts/<sha>.json`.
+2. Implement `renderExecutionMd(tasksJson)` to project `tasks.json` into a clean human-readable `EXECUTION.md`.
+3. Implement `renderReceiptMarkdown(receipt)` to generate the Markdown Verification Receipt table embedded in Draft PRs.
+
+### Step 5: Wire Unified Actions, CLI, and MCP Server
+1. Create Zod-validated actions in `src/actions/`:
+   * `probe` (runs `detectProject` + git base metadata)
+   * `start` (fetches issue, creates worktree, initializes `.loopsync/runs/<id>/`)
+   * `verify` (runs Tier 1 checks + `checkDrift` + protected-path guard + writes receipt)
+   * `drift` (runs `checkDrift`)
+   * `pr` (requires a passing receipt for `HEAD`, then calls `publishDraftPr`)
+2. Export all actions from `src/actions/registry.ts`.
+3. **`src/bin/loopsync.ts`:** Parse CLI subcommands (`loopsync probe`, `loopsync start --issue <N>`, `loopsync verify`, `loopsync drift`, `loopsync pr`), validate inputs with each action's Zod schema, execute the handler, and print structured output (or `--json`).
+4. **`src/bin/loopsync-mcp.ts`:** Instantiate `@modelcontextprotocol/sdk` `McpServer` over `StdioServerTransport` and register every action in `registry.ts` automatically as an MCP tool.
+
+### Step 6: Add Harness Launchers & Bundled Skills
+1. **`src/harnesses/claude.ts`:** Generate a temporary `loopsync-mcp.json` pointing to `loopsync-mcp`, and launch `claude -p "<prompt>" --mcp-config <file> --permission-mode dontAsk --output-format stream-json --verbose --max-turns <N> --max-budget-usd <X>`.
+2. **`src/harnesses/codex.ts`:** Launch `codex exec --sandbox workspace-write --json "<prompt>"` (or `--sandbox read-only` for planning).
+3. **`bundled-skills/loopsync-spec/SKILL.md` & `bundled-skills/loopsync-loop/SKILL.md`:** Write concise, portable Agent Skills instructing the agent to produce `SPEC.md` + `tasks.json`, work one task at a time, call `loopsync verify` before committing, and never push directly.
+
+### Step 7: Write Unit & Integration Tests (`vitest`)
+Write tests covering:
+* `detectProject` across fixture directories (`package.json` with pnpm/npm/bun, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Makefile`, and `loopsync.json` override).
+* `runTier1Check` loud truncation (verifying 40% head / 60% tail, truncation banner, full log spillover file, and normalized `failureHash` stability across timestamps).
+* `checkDrift` on a temporary local git repo (both clean merge and conflicted merge cases).
+* Circuit breaker 3x identical failure-hash abort and secret redactor.
+
+### Weekend MVP Exit Criteria ("Done When")
+- [ ] `npm run typecheck`, `npm run build`, and `npm test` all pass cleanly.
+- [ ] `loopsync probe` and `loopsync verify` work identically via CLI and `loopsync-mcp`.
+- [ ] Running `loopsync start --issue <N>` on a real GitHub repo creates an isolated worktree, runs verification with loud truncation on a deliberate failure, recovers on fix, and opens a Draft PR with an embedded Verification Receipt via `loopsync pr`.
+
+---
+
+## 6. Explicitly Deferred (Do NOT Build in MVP)
+
+* **V1 (Next):** Parallel multi-worker wave fan-out with 5-second cache stagger, full GraphQL PR review thread ingestion (`-F pr=<N>`), CI failure log ingestion + single infra rerun, Pi and OpenCode harness adapters, `.loopsync/baseline.json` brownfield debt subtraction, `LOOPS.md` runner, and dynamic TypeScript `ProjectAdapter` plugin loading.
+* **V2 (Later):** Tier 2 `@playwright/cli` ARIA snapshot diffing + `gh pr edit --attach`, System 1 log extraction / tool pruning (Cloudflare Cleric / Clef Flash), and Tier 3 Evidence Judge in shadow mode (`.loopsync/judge-eval.jsonl` + `loopsync judge-report`).

@@ -1,0 +1,90 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Tier1Check } from "../adapters/detector.js";
+
+export interface CommandResult {
+  id: string;
+  cmd: string;
+  exitCode: number;
+  passed: boolean;
+  durationMs: number;
+  truncated: boolean;
+  excerpt: string;
+  fullLogPath: string;
+  failureHash?: string;
+}
+
+function truncateLoudly(raw: string, fullLogPath: string, maxChars = 4000) {
+  if (raw.length <= maxChars) {
+    return { truncated: false, excerpt: raw };
+  }
+  const headSize = Math.floor(maxChars * 0.4);
+  const tailSize = maxChars - headSize;
+  const omittedChars = raw.length - maxChars;
+  const omittedLines = raw.slice(headSize, raw.length - tailSize).split("\n").length;
+
+  const excerpt = [
+    raw.slice(0, headSize),
+    `\n\n[... TRUNCATED ${omittedLines} lines / ${omittedChars} chars; full log saved to ${fullLogPath} ...]\n\n`,
+    raw.slice(raw.length - tailSize),
+  ].join("");
+
+  return { truncated: true, excerpt };
+}
+
+function hashFailure(raw: string, cwd: string): string {
+  const normalized = raw
+    .replaceAll(cwd, "<WORKTREE>")
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\dZ]*\b/g, "<TS>")
+    .replace(/\b\d+ms\b/g, "<MS>")
+    .trim();
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+}
+
+export async function runTier1Check(
+  check: Tier1Check,
+  cwd: string,
+  logDir: string,
+  maxChars = 4000
+): Promise<CommandResult> {
+  await mkdir(logDir, { recursive: true });
+  const fullLogPath = join(logDir, `${check.id}-${Date.now()}.log`);
+  const start = Date.now();
+
+  return new Promise((resolve) => {
+    const child = spawn(check.cmd, { cwd, shell: true, env: process.env });
+    const chunks: string[] = [];
+
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 500);
+    }, check.timeoutSec * 1000);
+
+    child.stdout.on("data", (d) => chunks.push(d.toString()));
+    child.stderr.on("data", (d) => chunks.push(d.toString()));
+
+    child.on("close", async (code) => {
+      clearTimeout(timer);
+      const raw = chunks.join("");
+      await writeFile(fullLogPath, raw, "utf8");
+
+      const exitCode = code ?? 1;
+      const passed = exitCode === 0;
+      const { truncated, excerpt } = truncateLoudly(raw, fullLogPath, maxChars);
+
+      resolve({
+        id: check.id,
+        cmd: check.cmd,
+        exitCode,
+        passed,
+        durationMs: Date.now() - start,
+        truncated,
+        excerpt,
+        fullLogPath,
+        failureHash: passed ? undefined : hashFailure(raw, cwd),
+      });
+    });
+  });
+}

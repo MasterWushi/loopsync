@@ -1,0 +1,63 @@
+# AGENTS.md
+
+`loopsync` is an open-source, stack-agnostic, GitHub-native agent substrate:
+a CLI + MCP server + skill/spec engine. It generalizes the
+`SPEC.md` → `EXECUTION.md` → loop workflow so it works on any GitHub repo and any
+coding harness (Claude Code, Codex CLI, Pi, OpenCode).
+
+## Read next
+
+| Need | File |
+| :--- | :--- |
+| Hard rules (do not break) | `INVARIANTS.md` |
+| Full build spec, schemas, phased steps | `docs/BUILD_SPEC.md` |
+| Agent skills shipped to consumer repos | `bundled-skills/*/SKILL.md` |
+
+## Scope
+
+Build the **Weekend MVP** only (spec §5). Do not build V1/V2 items (spec §6)
+until all MVP exit criteria pass.
+
+## Layout
+
+```text
+src/bin/          CLI (loopsync.ts) and MCP stdio server (loopsync-mcp.ts)
+src/actions/      defineAction + one file per primitive; registry.ts exports all
+src/adapters/     ecosystem detector, loopsync.json/yaml loader, shared types
+src/git/          drift (merge-tree), worktree lifecycle, gh wrapper
+src/verify/       Tier 1 runner, loud truncation, failure hashing
+src/guards/       circuit breakers, protected-path diff guard, secret redactor
+src/harnesses/    Claude Code and Codex headless launchers
+src/state/        .loopsync/runs/<id>/ state, tasks.json, receipts, EXECUTION.md render
+test/             vitest unit + integration tests
+```
+
+## Commands
+
+```bash
+npm install
+npm run typecheck   # tsc --noEmit
+npm test            # vitest run
+npm run build       # tsc -> dist/
+npm run dev -- probe        # run the CLI from source
+npm run dev:mcp             # run the MCP server from source
+```
+
+Keep the repo green: run `npm run typecheck && npm test` after each change.
+
+## Conventions
+
+- ESM only, `NodeNext` resolution. Relative imports end in `.js`.
+- TypeScript `strict`. No `any` in new public APIs.
+- Spawn processes with `execFile`/`spawn` and argument arrays. Use `shell: true` only for
+  user-declared Tier 1 commands.
+- Every new primitive goes through `defineAction` and `registry.ts`. Never add a
+  CLI-only or MCP-only command.
+- Tests that touch git create temporary repos under the OS temp dir. They never touch this repo.
+- Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`).
+
+## Runtime state in consumer repos
+
+- `.loopsync/runs/<run-id>/` — `SPEC.md`, `tasks.json`, `EXECUTION.md`, `receipts/<sha>.json`, `logs/`.
+- `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
+- `.loopsync/` is always gitignored.
