@@ -1,12 +1,33 @@
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
+import { isAbsolute } from "node:path";
 import { buildRunReport, type RunReport } from "../telemetry/analysis/index.js";
+import { readRegistry, registryPath, resolveMainRoot } from "../telemetry/registry.js";
 
 export const reportInputSchema = z
   .object({
     runId: z.string().min(1),
+    /** Absolute path of a registered repo; reports the run in that repo. Default: this repo. */
+    repo: z
+      .string()
+      .min(1)
+      .refine((value) => isAbsolute(value), { message: "must be an absolute path" })
+      .optional(),
   })
   .strict();
+
+/** The main root of `repo` when it is in the machine-wide registry; else a clear error. */
+async function registeredRoot(repo: string): Promise<string> {
+  const root = await resolveMainRoot(repo);
+  const registry = await readRegistry();
+  if (!registry.repos.some((entry) => entry.root === root)) {
+    throw new Error(
+      `Repo ${repo} is not registered in the loopsync repo registry (${registryPath()}). ` +
+        "Run any loopsync command in that repo to register it, or omit repo to report this repo."
+    );
+  }
+  return root;
+}
 
 export interface ReportResult extends RunReport {
   /** Short text table; the CLI prints it without `--json`. */
@@ -73,7 +94,8 @@ export const reportAction = defineAction({
     "Report one run's local telemetry: cost, time, tokens, per-task attempts, retries, tools, guards, failures.",
   inputSchema: reportInputSchema,
   async handler(input, ctx): Promise<ReportResult> {
-    const report = await buildRunReport(ctx.repoRoot, input.runId);
+    const root = input.repo === undefined ? ctx.repoRoot : await registeredRoot(input.repo);
+    const report = await buildRunReport(root, input.runId);
     return { ...report, markdown: renderRunReport(report) };
   },
 });

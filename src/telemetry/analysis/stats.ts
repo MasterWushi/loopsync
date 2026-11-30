@@ -1,7 +1,11 @@
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { telemetryRoot } from "../paths.js";
 import { buildRunReport, topCounts, type CountEntry, type RunReport } from "./report.js";
-import { checkRevertsDetailed, type RevertedOutcome } from "./revert.js";
+import {
+  checkRevertsDetailed,
+  type RevertCheckResult,
+  type RevertedOutcome,
+} from "./revert.js";
 
 const SAFE_RUN_ID = /^[A-Za-z0-9._-]+$/;
 
@@ -56,14 +60,8 @@ async function listRunIds(repoRoot: string): Promise<string[]> {
   }
 }
 
-/**
- * Aggregate every run under `.loopsync/telemetry/`. Never throws on bad data; throws only for an
- * invalid `since` or `limit`.
- */
-export async function buildStats(
-  repoRoot: string,
-  options: StatsOptions = {}
-): Promise<TelemetryStats> {
+/** Validate `since` and `limit`; returns `since` in ms, or null. */
+function parseStatsOptions(options: { since?: string; limit?: number }): number | null {
   let sinceMs: number | null = null;
   if (options.since !== undefined) {
     sinceMs = Date.parse(options.since);
@@ -72,8 +70,11 @@ export async function buildStats(
   if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) {
     throw new Error(`limit must be a positive integer (got ${options.limit})`);
   }
+  return sinceMs;
+}
 
-  let reports: RunReport[] = [];
+async function collectReports(repoRoot: string): Promise<RunReport[]> {
+  const reports: RunReport[] = [];
   for (const runId of await listRunIds(repoRoot)) {
     try {
       reports.push(await buildRunReport(repoRoot, runId));
@@ -81,28 +82,46 @@ export async function buildStats(
       // Unsafe directory name: skip.
     }
   }
+  return reports;
+}
+
+interface RepoRun {
+  root: string;
+  report: RunReport;
+}
+
+/** Apply `since`, sort most recent first (runs without records last), then apply `limit`. */
+function selectRuns(runs: RepoRun[], sinceMs: number | null, limit: number | undefined): RepoRun[] {
+  let selected = runs;
   if (sinceMs !== null) {
-    reports = reports.filter((r) => r.lastTs !== null && Date.parse(r.lastTs) >= sinceMs!);
+    selected = selected.filter(
+      ({ report }) => report.lastTs !== null && Date.parse(report.lastTs) >= sinceMs
+    );
   }
-  // Most recent first; runs without records last.
-  reports.sort((a, b) => {
-    if (a.lastTs === b.lastTs) return a.runId < b.runId ? -1 : 1;
+  selected = [...selected].sort((x, y) => {
+    const a = x.report;
+    const b = y.report;
+    if (a.lastTs === b.lastTs) {
+      if (a.runId !== b.runId) return a.runId < b.runId ? -1 : 1;
+      return x.root < y.root ? -1 : x.root > y.root ? 1 : 0;
+    }
     if (a.lastTs === null) return 1;
     if (b.lastTs === null) return -1;
     return a.lastTs > b.lastTs ? -1 : 1;
   });
-  if (options.limit !== undefined) reports = reports.slice(0, options.limit);
+  if (limit !== undefined) selected = selected.slice(0, limit);
+  return selected;
+}
 
-  const revertCheck =
-    options.checkReverts === false
-      ? { found: [], written: [] }
-      : await checkRevertsDetailed(
-          repoRoot,
-          reports.map((r) => r.runId),
-          { enabled: options.enabled ?? true }
-        );
-  const newlyReverted = revertCheck.written;
-
+/**
+ * Aggregate runs. A run counts as reverted when it has a `reverted` outcome or when
+ * `foundReverted` (the revert check found one this call) returns true.
+ */
+function aggregate(
+  runs: RepoRun[],
+  foundReverted: (run: RepoRun) => boolean,
+  newlyReverted: RevertedOutcome[]
+): TelemetryStats {
   let tasks = 0;
   let passedFirst = 0;
   let passedTasks = 0;
@@ -113,7 +132,8 @@ export async function buildStats(
   const retryDistribution: Record<string, number> = {};
   const failureCounts: Record<string, number> = {};
   const toolDenials: Record<string, number> = {};
-  for (const report of reports) {
+  for (const run of runs) {
+    const { report } = run;
     skipped += report.skipped;
     totalCostUsd += report.totals.costUsd;
     for (const task of report.tasks) {
@@ -130,18 +150,13 @@ export async function buildStats(
       toolDenials[tool] = (toolDenials[tool] ?? 0) + count;
     }
     if (report.landedShas.length > 0) landed += 1;
-    if (
-      report.revertedShas.length > 0 ||
-      revertCheck.found.some((r) => r.runId === report.runId)
-    ) {
-      reverted += 1;
-    }
+    if (report.revertedShas.length > 0 || foundReverted(run)) reverted += 1;
   }
 
   totalCostUsd = roundUsd(totalCostUsd);
   return {
-    runs: reports.length,
-    runIds: reports.map((r) => r.runId),
+    runs: runs.length,
+    runIds: runs.map((r) => r.report.runId),
     tasks,
     passAt1: tasks > 0 ? passedFirst / tasks : null,
     retryDistribution,
@@ -155,4 +170,142 @@ export async function buildStats(
     newlyReverted,
     skipped,
   };
+}
+
+async function revertCheckFor(
+  repoRoot: string,
+  runIds: string[],
+  checkReverts: boolean | undefined,
+  enabled: boolean | undefined
+): Promise<RevertCheckResult> {
+  return checkReverts === false
+    ? { found: [], written: [] }
+    : checkRevertsDetailed(repoRoot, runIds, { enabled: enabled ?? true });
+}
+
+/**
+ * Aggregate every run under `.loopsync/telemetry/`. Never throws on bad data; throws only for an
+ * invalid `since` or `limit`.
+ */
+export async function buildStats(
+  repoRoot: string,
+  options: StatsOptions = {}
+): Promise<TelemetryStats> {
+  const sinceMs = parseStatsOptions(options);
+  const runs = selectRuns(
+    (await collectReports(repoRoot)).map((report) => ({ root: repoRoot, report })),
+    sinceMs,
+    options.limit
+  );
+  const revertCheck = await revertCheckFor(
+    repoRoot,
+    runs.map((r) => r.report.runId),
+    options.checkReverts,
+    options.enabled
+  );
+  return aggregate(
+    runs,
+    (run) => revertCheck.found.some((r) => r.runId === run.report.runId),
+    revertCheck.written
+  );
+}
+
+/** One registered repo for {@link buildCrossRepoStats}. */
+export interface CrossRepoTarget {
+  root: string;
+  /** The repo's `telemetry.enabled`; with `false` its revert check appends nothing. */
+  enabled?: boolean;
+}
+
+export interface CrossRepoStatsOptions {
+  /** ISO date; applies to the merged run list of all repos. */
+  since?: string;
+  /** Keep only the most recent `limit` runs over all repos. */
+  limit?: number;
+  /** Run the revert check in each repo. Default `true`. */
+  checkReverts?: boolean;
+}
+
+/** Per-repo totals in cross-repo stats. */
+export interface RepoStatsEntry {
+  root: string;
+  runs: number;
+  passAt1: number | null;
+  costUsd: number;
+  landed: number;
+  reverted: number;
+}
+
+export interface CrossRepoRevertedOutcome extends RevertedOutcome {
+  repoRoot: string;
+}
+
+export interface CrossRepoTelemetryStats extends TelemetryStats {
+  newlyReverted: CrossRepoRevertedOutcome[];
+  /** Per-repo totals for every target that exists, in target order. */
+  repos: RepoStatsEntry[];
+  /** Target roots whose directory or `.loopsync/telemetry/` does not exist. */
+  missingRepos: string[];
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Aggregate runs over several repos. `since` and `limit` apply to the merged run list; runs are
+ * keyed by (repo root, runId), so one runId in two repos counts twice. Each repo's revert check
+ * runs git in that repo's root and writes `reverted` outcomes into that repo's telemetry. A repo
+ * whose root or `.loopsync/telemetry/` is missing goes to `missingRepos`. Throws only for an
+ * invalid `since` or `limit`.
+ */
+export async function buildCrossRepoStats(
+  targets: readonly CrossRepoTarget[],
+  options: CrossRepoStatsOptions = {}
+): Promise<CrossRepoTelemetryStats> {
+  const sinceMs = parseStatsOptions(options);
+  const missingRepos: string[] = [];
+  const present: CrossRepoTarget[] = [];
+  const all: RepoRun[] = [];
+  for (const target of targets) {
+    if (!(await isDirectory(target.root)) || !(await isDirectory(telemetryRoot(target.root)))) {
+      missingRepos.push(target.root);
+      continue;
+    }
+    present.push(target);
+    for (const report of await collectReports(target.root)) all.push({ root: target.root, report });
+  }
+  const runs = selectRuns(all, sinceMs, options.limit);
+
+  const found = new Set<string>();
+  const key = (run: RepoRun) => JSON.stringify([run.root, run.report.runId]);
+  const newlyReverted: CrossRepoRevertedOutcome[] = [];
+  const repos: RepoStatsEntry[] = [];
+  for (const target of present) {
+    const repoRuns = runs.filter((r) => r.root === target.root);
+    const check = await revertCheckFor(
+      target.root,
+      repoRuns.map((r) => r.report.runId),
+      options.checkReverts,
+      target.enabled
+    );
+    for (const outcome of check.found) found.add(JSON.stringify([target.root, outcome.runId]));
+    for (const outcome of check.written) newlyReverted.push({ ...outcome, repoRoot: target.root });
+    const repoStats = aggregate(repoRuns, (run) => found.has(key(run)), []);
+    repos.push({
+      root: target.root,
+      runs: repoStats.runs,
+      passAt1: repoStats.passAt1,
+      costUsd: repoStats.totalCostUsd,
+      landed: repoStats.landed,
+      reverted: repoStats.reverted,
+    });
+  }
+
+  const totals = aggregate(runs, (run) => found.has(key(run)), []);
+  return { ...totals, newlyReverted, repos, missingRepos };
 }

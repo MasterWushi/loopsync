@@ -127,7 +127,13 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   errors, and `missing` streams; `stats` (`since?`, `limit?`) aggregates all runs (pass@1, retry
   distribution, cost, top failure hashes, denials, landed, reverted) and appends one `reverted`
   outcome per landed SHA reverted on the default branch (only 7-40 hex SHAs; `newlyReverted`
-  lists only outcomes it wrote). Readers skip bad lines into `skipped`.
+  lists only outcomes it wrote). Readers skip bad lines into `skipped`. `report` `repo?` (absolute
+  path of a registered repo) reports a run in that repo; an unregistered path is an error.
+  `stats` `scope?: "repo" | "all"` (default `"repo"`, output unchanged); `"all"` reads every
+  registry repo in place, keys runs by (root, runId), applies `since`/`limit` to the merged list,
+  runs the revert check in each repo's root (writing into that repo's telemetry), and adds `repos`
+  (`root`, `runs`, `passAt1`, `costUsd`, `landed`, `reverted`) and `missingRepos` (root or
+  `.loopsync/telemetry/` gone).
 - Claude worker telemetry (`wave` with harness `claude` only): `attempts.jsonl` (`attempt.metrics`
   parsed from stream-json), `otel.jsonl` (`otel.metric`, `otel.log`, `otel.span`), `hooks.jsonl`
   (`hook`), `raw/w<wave>-<taskId>-a<attempt>.stream.jsonl` (redacted stdout), and with
