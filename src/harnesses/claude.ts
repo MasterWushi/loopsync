@@ -1,9 +1,8 @@
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { launchHarness } from "./launch.js";
+import { defaultMcpServerCommand } from "./mcp.js";
 import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
 
 export interface ClaudeLaunchOptions {
@@ -30,18 +29,6 @@ export interface ClaudeMcpConfigOptions {
 export interface ClaudeMcpConfig {
   path: string;
   directory: string;
-}
-
-/**
- * Start the MCP server from this same loopsync build when it exists (works without a global
- * install); fall back to `loopsync-mcp` on PATH (for example when run from source with tsx).
- */
-function defaultMcpServerCommand(): { command: string; args: string[] } {
-  const builtServer = fileURLToPath(new URL("../bin/loopsync-mcp.js", import.meta.url));
-  if (existsSync(builtServer)) {
-    return { command: process.execPath, args: [builtServer] };
-  }
-  return { command: "loopsync-mcp", args: [] };
 }
 
 /** loopsync MCP tools a worker may use; tool pruning never removes these in work phase. */

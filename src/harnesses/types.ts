@@ -7,7 +7,9 @@ export interface HarnessLaunchOptions {
   cwd: string;
   prompt: string;
   mode: "plan" | "work";
+  /** Turn cap; only the Claude harness has a CLI flag for it. */
   maxTurns?: number;
+  /** USD cap; only the Claude harness has a CLI flag for it. */
   maxBudgetUsd?: number;
   timeoutSec: number;
   /** Where a harness may write its temporary MCP config. */
@@ -28,8 +30,11 @@ export interface HarnessLaunchOptions {
    */
   extraAllowedTools?: readonly string[];
   /**
-   * MCP server definitions for `extraAllowedTools`, keyed by server name. Only the
-   * Claude harness writes them into its temporary MCP config; others ignore the field.
+   * MCP server definitions for `extraAllowedTools`, keyed by server name. Claude writes them
+   * into its temporary MCP config, Codex passes them as `-c` config overrides, and OpenCode
+   * merges them into `OPENCODE_CONFIG_CONTENT`. Pi has no per-launch MCP flag, so it ignores
+   * the field and its workers run the CLI `verify` instead. Only stdio servers convert; url
+   * servers are skipped outside Claude.
    */
   extraMcpServers?: Record<string, Record<string, unknown>>;
 }

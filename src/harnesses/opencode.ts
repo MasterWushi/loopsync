@@ -1,4 +1,5 @@
 import { launchHarness } from "./launch.js";
+import { opencodeConfigContent } from "./mcp.js";
 import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
 
 export interface OpencodeLaunchOptions {
@@ -21,6 +22,9 @@ export interface OpencodeLaunchOptions {
  *
  * Cannot isolate: the global `~/.config/opencode` config (MCP servers, agents, AGENTS.md)
  * still loads. There is no flag, and moving config directories risks breaking auth.
+ * loopsync's MCP server (and pruned stdio repo servers) are always passed in
+ * `OPENCODE_CONFIG_CONTENT`, which OpenCode merges over the other config sources. Only stdio
+ * servers convert; url servers are skipped.
  */
 export function buildOpencodeArgv(options: OpencodeLaunchOptions): string[] {
   const args = ["run", "--format", "json"];
@@ -36,7 +40,10 @@ export function buildOpencodeHarnessArgv(options: HarnessLaunchOptions): Harness
   return {
     cmd: process.env.LOOPSYNC_OPENCODE_BIN || "opencode",
     args: buildOpencodeArgv(options),
-    ...(isolate ? { env: { OPENCODE_DISABLE_CLAUDE_CODE: "1" } } : {}),
+    env: {
+      ...(isolate ? { OPENCODE_DISABLE_CLAUDE_CODE: "1" } : {}),
+      OPENCODE_CONFIG_CONTENT: opencodeConfigContent(options.extraMcpServers),
+    },
   };
 }
 

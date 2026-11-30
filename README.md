@@ -208,9 +208,15 @@ with an `env` map, for example `{ "id": "test", "cmd": "npm test", "env": { "CI"
 `harness.inheritUserSettings` defaults to `false`: headless workers load only loopsync's MCP
 server plus the MCP servers of the tools selected by `harness.toolPruning` (from
 `harness.toolPruning.mcpServers` or the repo's `.mcp.json`), not your personal CLI settings, MCP
-servers, hooks, plugins, output styles, or global instruction files. Set it to `true` to let workers
-inherit them. See [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md) section 10 for the per-harness flags and
+servers, hooks, plugins, output styles, or global instruction files. Claude Code, Codex, and
+OpenCode receive those servers in their own launch config; Pi reads MCP only from config files,
+so Pi workers run `loopsync verify` in the shell instead. Set it to `true` to let workers inherit
+them. See [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md) section 10 for the per-harness flags and
 remaining gaps.
+
+`circuitBreakers.maxTurnsPerTask` and `maxRunUsd` reach only the Claude harness: Codex, Pi, and
+OpenCode have no turn or USD flags. The wall-clock limits (`maxTaskWallClockSec` and
+`maxRunWallClockSec`) apply to every harness.
 
 ## V2 verification
 

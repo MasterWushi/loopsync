@@ -26,6 +26,11 @@ export interface PiLaunchOptions {
  *
  * Cannot isolate: `~/.pi/agent/settings.json` (model defaults and similar) still loads.
  * Plan mode uses the built-in `read` tool, so it does not depend on any extension.
+ *
+ * Pi reads MCP servers only from `~/.pi/agent/mcp.json` and a trusted project `.pi/mcp.json`,
+ * and `--no-mcp` disables them, so this harness cannot add loopsync's server per launch and
+ * never writes MCP files. Pi workers verify through the CLI command in their prompt instead
+ * (see `workerVerifyRule` in `mcp.ts`).
  */
 export function buildPiArgv(options: PiLaunchOptions): string[] {
   const isolate = options.inheritUserSettings !== true;

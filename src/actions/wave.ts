@@ -15,6 +15,7 @@ import { setupWorktree } from "../git/worktree-setup.js";
 import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/worktree.js";
 import { evaluateFailureHash, matchesGlob, redactSecrets } from "../guards/circuit-breaker.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
+import { workerVerifyRule } from "../harnesses/mcp.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
 import type { HarnessResult } from "../harnesses/types.js";
 import {
@@ -207,22 +208,24 @@ function assertSafeTaskId(taskId: string): void {
   }
 }
 
+/** Static worker contract; part of the cache-stable prompt prefix (no ids, no timestamps). */
+function workerRules(harness: HarnessName): string {
+  return [
+    "# loopsync worker rules",
+    "- You run inside an isolated git worktree. Work only in the current directory.",
+    "- Change only the task's owned paths (if listed). Never edit protected paths.",
+    "- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.",
+    "- Never push, never switch branches, never reset, rebase, or amend.",
+    workerVerifyRule(harness),
+    "- Stop when `verify` passes and the task is complete.",
+  ].join("\n");
+}
+
 /**
  * Worker prompt: a shared static prefix (AGENTS.md + pinned SPEC), the task, then a
  * dynamic suffix with the attempt number, last failure excerpts and budget.
  * No timestamps or run ids appear in the prompt.
  */
-/** Static worker contract; part of the cache-stable prompt prefix (no ids, no timestamps). */
-const WORKER_RULES = [
-  "# loopsync worker rules",
-  "- You run inside an isolated git worktree. Work only in the current directory.",
-  "- Change only the task's owned paths (if listed). Never edit protected paths.",
-  "- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.",
-  "- Never push, never switch branches, never reset, rebase, or amend.",
-  "- To run the project's checks, call the loopsync `verify` MCP tool (no arguments). Shell commands may be denied.",
-  "- Stop when `verify` passes and the task is complete.",
-].join("\n");
-
 async function buildWorkerPrompt(options: {
   candidatePath: string;
   repoRoot: string;
@@ -231,6 +234,7 @@ async function buildWorkerPrompt(options: {
   task: Task;
   budget: TasksJson["budget"];
   maxRetries: number;
+  harness: HarnessName;
   promptSuffix?: string;
 }): Promise<string> {
   const runDir = runDirectory(options.repoRoot, options.runId);
@@ -242,7 +246,7 @@ async function buildWorkerPrompt(options: {
     readOptional(join(logDir, `wave-${options.wave}-verify.log`)),
   ]);
 
-  const sections: string[] = [WORKER_RULES];
+  const sections: string[] = [workerRules(options.harness)];
   if (agents.trim()) {
     sections.push(agents.trim());
   }
@@ -801,6 +805,7 @@ export async function executeWave(
         task: entry.task,
         budget: tasksJson.budget,
         maxRetries: config.circuitBreakers.maxWaveRetries,
+        harness: input.harness,
         ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
       });
       const pruned = await pruneTools({
@@ -886,6 +891,7 @@ export async function executeWave(
           task: entry.task,
           budget: tasksJson.budget,
           maxRetries: config.circuitBreakers.maxWaveRetries,
+          harness: input.harness,
           ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
         });
         launchEntries.push(entry);
