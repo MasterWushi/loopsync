@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -133,6 +134,15 @@ describe("runTier1Check", () => {
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
+    // A zombie has exited; it only waits for its new parent (init or a subreaper) to reap it.
+    if (process.platform === "linux") {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        if (stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z")) return false;
+      } catch {
+        return false;
+      }
+    }
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";

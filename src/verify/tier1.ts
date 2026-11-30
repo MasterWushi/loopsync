@@ -118,14 +118,22 @@ export async function runTier1Check(
     };
 
     let graceTimer: NodeJS.Timeout | undefined;
+    let exited = false;
     const timer = setTimeout(() => {
+      if (exited) return;
       kill("SIGTERM");
-      graceTimer = setTimeout(() => kill("SIGKILL"), 500);
+      graceTimer = setTimeout(() => {
+        if (!exited) kill("SIGKILL");
+      }, 500);
     }, check.timeoutSec * 1000);
 
     // When the shell exits, no descendant may survive it. Killing the group also closes
     // pipes that a background descendant still holds open, so "close" can fire.
+    // Stop the timers so no later signal can reach a reused process group id.
     child.on("exit", () => {
+      exited = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
       if (groupPid !== undefined) killGroup(groupPid, "SIGKILL");
     });
 
