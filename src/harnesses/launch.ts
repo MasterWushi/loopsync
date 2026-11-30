@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { redactSecrets } from "../guards/circuit-breaker.js";
+import { redactSecretsCounted } from "../guards/circuit-breaker.js";
 import { truncateLoudly } from "../verify/tier1.js";
 import type { HarnessCommand, HarnessLaunchOptions, HarnessResult } from "./types.js";
 
@@ -77,7 +77,7 @@ export async function launchHarness(
       }
       settled = true;
       cleanup();
-      const redacted = redactSecrets(chunks.join(""));
+      const { text: redacted, count: redactions } = redactSecretsCounted(chunks.join(""));
       try {
         await writeFile(options.logPath, redacted, "utf8");
       } catch (error) {
@@ -91,6 +91,7 @@ export async function launchHarness(
         timedOut,
         logPath: options.logPath,
         excerpt,
+        redactions,
       });
     });
   });

@@ -7,7 +7,7 @@ import {
   type LoopsyncConfig,
   type Tier1Check,
 } from "../adapters/detector.js";
-import { redactSecrets } from "../guards/circuit-breaker.js";
+import { redactSecretsCounted } from "../guards/circuit-breaker.js";
 import { extractFailures } from "./extractor.js";
 
 export interface CommandResult {
@@ -56,6 +56,8 @@ export interface RunTier1CheckOptions {
   config?: LoopsyncConfig;
   fetch?: typeof fetch;
   env?: NodeJS.ProcessEnv;
+  /** Called with the number of secrets replaced in the spilled log. */
+  onRedaction?: (count: number) => void;
 }
 
 export async function runTier1Check(
@@ -91,8 +93,13 @@ export async function runTier1Check(
     child.on("close", async (code) => {
       clearTimeout(timer);
       const raw = chunks.join("");
-      const redacted = redactSecrets(raw);
+      const { text: redacted, count: redactions } = redactSecretsCounted(raw);
       await writeFile(fullLogPath, redacted, "utf8");
+      try {
+        options.onRedaction?.(redactions);
+      } catch {
+        // A telemetry callback never changes the check result.
+      }
 
       const exitCode = code ?? 1;
       const passed = exitCode === 0;

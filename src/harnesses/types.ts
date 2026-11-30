@@ -45,6 +45,8 @@ export interface HarnessResult {
   timedOut: boolean;
   logPath: string;
   excerpt: string;
+  /** Secrets replaced in the spilled log; absent when the launcher does not count them. */
+  redactions?: number;
 }
 
 export interface HarnessCommand {

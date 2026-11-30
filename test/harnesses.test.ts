@@ -302,6 +302,26 @@ describe("claude worker permissions", () => {
     expect(args).not.toContain("--allowedTools");
     expect(args[args.indexOf("--permission-mode") + 1]).toBe("plan");
   });
+
+  it("adds --model only when a model is set", () => {
+    for (const mode of ["work", "plan"] as const) {
+      const withModel = getHarness("claude").buildArgv({ ...base, mode, model: "claude-opus-5-5" });
+      expect(withModel.args[withModel.args.indexOf("--model") + 1]).toBe("claude-opus-5-5");
+      expect(withModel.args.filter((arg) => arg === "--model")).toHaveLength(1);
+      const without = getHarness("claude").buildArgv({ ...base, mode });
+      expect(without.args).not.toContain("--model");
+    }
+    expect(
+      buildClaudeArgv({ prompt: "p", cwd: "/r", mcpConfigPath: "/m.json", model: "sonnet" }).slice(-2)
+    ).toEqual(["--model", "sonnet"]);
+  });
+
+  it("keeps frozen harness argv without a model unchanged", () => {
+    for (const name of ["codex", "pi", "opencode"] as const) {
+      const { args } = getHarness(name).buildArgv({ ...base, mode: "work" });
+      expect(args).not.toContain("--model");
+    }
+  });
 });
 
 describe("harness isolation from user settings", () => {

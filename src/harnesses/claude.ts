@@ -16,6 +16,8 @@ export interface ClaudeLaunchOptions {
   inheritUserSettings?: boolean;
   /** Pruned custom tools appended to the base allowlist (work mode only). */
   extraAllowedTools?: readonly string[];
+  /** Model id for `--model`; absent leaves the Claude Code default. */
+  model?: string;
 }
 
 export interface ClaudeMcpConfigOptions {
@@ -121,6 +123,7 @@ export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
     "--max-budget-usd",
     String(options.maxBudgetUsd ?? 15),
     ...(allowedTools.length ? ["--allowedTools", allowedTools.join(",")] : []),
+    ...(options.model ? ["--model", options.model] : []),
   ];
 }
 
@@ -140,6 +143,7 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
       maxBudgetUsd: options.maxBudgetUsd,
       permissionMode: options.mode === "plan" ? "plan" : "dontAsk",
       inheritUserSettings: options.inheritUserSettings,
+      ...(options.model ? { model: options.model } : {}),
       ...(options.mode === "plan"
         ? {}
         : {

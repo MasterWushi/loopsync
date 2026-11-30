@@ -13,7 +13,12 @@ import {
 import { currentHeadSha, gitOutput } from "../git/drift.js";
 import { setupWorktree } from "../git/worktree-setup.js";
 import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/worktree.js";
-import { evaluateFailureHash, matchesGlob, redactSecrets } from "../guards/circuit-breaker.js";
+import {
+  evaluateFailureHash,
+  matchesGlob,
+  redactSecrets,
+  redactSecretsCounted,
+} from "../guards/circuit-breaker.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
 import { workerVerifyRule } from "../harnesses/mcp.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
@@ -32,6 +37,13 @@ import {
   type TasksJson,
   type VerificationReceipt,
 } from "../state/store.js";
+import {
+  childTelemetryContext,
+  createTelemetryContext,
+  emitEvent,
+  emitRedaction,
+  type TelemetryContext,
+} from "../telemetry/index.js";
 
 export const waveInputSchema = z
   .object({
@@ -117,11 +129,29 @@ interface WorkerOutcome {
   excerpt?: string;
   /** Non-fatal notes, for example from tool pruning. */
   warnings?: string[];
+  /** Post-exit worker guards that tripped. */
+  guardTrips?: GuardTrip[];
 }
 
 interface FailureRecord {
   taskId: string;
   failureHash: string;
+}
+
+/** Worker guards recorded as `guard.trip` events. */
+type WorkerGuard = "owned_path" | "protected_path" | "no_change" | "dirty" | "pushed";
+
+interface GuardTrip {
+  guard: WorkerGuard;
+  paths: string[];
+}
+
+/** What `applyFailures` decided for one failed task; becomes a `retry` or `circuit.abort` event. */
+interface FailureDecision {
+  taskId: string;
+  attempt: number;
+  failureHash: string;
+  decision: "retry" | "identical_failure_hash" | "max_retries";
 }
 
 function errorMessage(error: unknown): string {
@@ -337,6 +367,7 @@ async function inspectWorker(
   options: { repoRoot: string; baseSha: string; timeoutSec: number; config: LoopsyncConfig }
 ): Promise<WorkerOutcome> {
   const problems: string[] = [];
+  const guardTrips: GuardTrip[] = [];
   if (result.timedOut) {
     problems.push(`Worker timed out after ${options.timeoutSec}s`);
   }
@@ -356,6 +387,10 @@ async function inspectWorker(
       await commitWorkerChanges(entry);
     } else if (dirty) {
       problems.push(`Worker left uncommitted changes: ${firstLines(dirty, 5)}`);
+      guardTrips.push({
+        guard: "dirty",
+        paths: splitLines(dirty).map((line) => line.slice(3)),
+      });
     }
 
     commits = splitLines(
@@ -371,10 +406,14 @@ async function inspectWorker(
     if (changed.length === 0) {
       problems.push("Worker changed no files");
     }
+    if (commits.length === 0 || changed.length === 0) {
+      guardTrips.push({ guard: "no_change", paths: [] });
+    }
     if (entry.task.ownedPaths.length > 0) {
       const outside = changed.filter((path) => !matchesGlob(path, entry.task.ownedPaths));
       if (outside.length > 0) {
         problems.push(`Changed paths outside ownedPaths: ${outside.join(", ")}`);
+        guardTrips.push({ guard: "owned_path", paths: outside });
       }
     }
     const protectedMatches = changed.filter((path) =>
@@ -382,9 +421,17 @@ async function inspectWorker(
     );
     if (protectedMatches.length > 0) {
       problems.push(`Protected paths modified: ${protectedMatches.join(", ")}`);
+      guardTrips.push({ guard: "protected_path", paths: protectedMatches });
     }
 
-    await assertBranchNotPushed(options.repoRoot, entry.branch);
+    try {
+      await assertBranchNotPushed(options.repoRoot, entry.branch);
+    } catch (error) {
+      if (errorMessage(error).startsWith("Worker pushed")) {
+        guardTrips.push({ guard: "pushed", paths: [entry.branch] });
+      }
+      throw error;
+    }
   } catch (error) {
     problems.push(errorMessage(error));
   }
@@ -398,6 +445,7 @@ async function inspectWorker(
     ok: false,
     commits: [],
     changedPaths: changed,
+    guardTrips,
     reason,
     failureHash: hashText(`${reason}\n${tail(result.excerpt, 1000)}`, entry.worktreePath),
     excerpt: tail(result.excerpt, 1000),
@@ -415,8 +463,46 @@ async function launchWorker(
     budget: TasksJson["budget"];
     mcpConfigDir: string;
     signal?: AbortSignal;
+    /** Context for this task's attempt (taskId, attempt, wave, gitSha already set). */
+    telemetry: TelemetryContext;
   }
 ): Promise<WorkerOutcome> {
+  const startedAt = Date.now();
+  await emitEvent(options.telemetry, "attempt.start", {
+    harness: options.harness,
+    model: options.config.harness.model ?? null,
+    timeoutSec: options.timeoutSec,
+  });
+  const outcome = await runWorkerAttempt(entry, options);
+  await emitWorkerTelemetry(options.telemetry, outcome, Date.now() - startedAt);
+  return outcome;
+}
+
+async function emitWorkerTelemetry(
+  telemetry: TelemetryContext,
+  attempt: WorkerOutcome & { result?: HarnessResult },
+  elapsedMs: number
+): Promise<void> {
+  const { result } = attempt;
+  if (result?.redactions) {
+    await emitRedaction(telemetry, "worker.log", result.redactions);
+  }
+  for (const trip of attempt.guardTrips ?? []) {
+    await emitEvent(telemetry, "guard.trip", { guard: trip.guard, paths: trip.paths });
+  }
+  await emitEvent(telemetry, "attempt.end", {
+    exitCode: result?.exitCode ?? null,
+    timedOut: result?.timedOut ?? false,
+    durationMs: result?.durationMs ?? elapsedMs,
+    outcome: attempt.ok ? "passed" : result ? "failed" : "launch_failed",
+    ...(attempt.failureHash ? { failureHash: attempt.failureHash } : {}),
+  });
+}
+
+async function runWorkerAttempt(
+  entry: WorkerEntry,
+  options: Parameters<typeof launchWorker>[1]
+): Promise<WorkerOutcome & { result?: HarnessResult }> {
   let result: HarnessResult;
   const pruned = await pruneTools({
     task: { id: entry.task.id, title: entry.task.title },
@@ -437,6 +523,7 @@ async function launchWorker(
       inheritUserSettings: options.config.harness.inheritUserSettings,
       extraAllowedTools: pruned.tools,
       extraMcpServers: pruned.servers,
+      ...(options.config.harness.model ? { model: options.config.harness.model } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
@@ -451,7 +538,9 @@ async function launchWorker(
     };
   }
   const outcome = await inspectWorker(entry, result, options);
-  return pruned.warnings.length ? { ...outcome, warnings: pruned.warnings } : outcome;
+  return pruned.warnings.length
+    ? { ...outcome, warnings: pruned.warnings, result }
+    : { ...outcome, result };
 }
 
 /** Per-worker MCP config directory; the task id is reduced to a safe single path segment. */
@@ -535,10 +624,16 @@ function applyFailures(
   tasksJson: TasksJson,
   records: FailureRecord[],
   config: LoopsyncConfig
-): { tasks: TasksJson; aborted: boolean; abortReason?: string } {
+): {
+  tasks: TasksJson;
+  aborted: boolean;
+  abortReason?: string;
+  decisions: FailureDecision[];
+} {
   const byId = new Map(records.map((record) => [record.taskId, record]));
   let aborted = false;
   let abortReason: string | undefined;
+  const decisions: FailureDecision[] = [];
 
   const tasks = tasksJson.tasks.map((task) => {
     const record = byId.get(task.id);
@@ -553,15 +648,19 @@ function applyFailures(
       config.circuitBreakers.identicalFailureAbortCount
     );
     let status: Task["status"] = "failed";
+    let kind: FailureDecision["decision"] = "retry";
     if (decision.abort) {
       status = "blocked";
       aborted = true;
       abortReason ??= `Task ${task.id}: ${decision.reason}`;
+      kind = "identical_failure_hash";
     } else if (attempts >= config.circuitBreakers.maxWaveRetries) {
       status = "blocked";
       aborted = true;
       abortReason ??= `Task ${task.id} reached maxWaveRetries (${config.circuitBreakers.maxWaveRetries})`;
+      kind = "max_retries";
     }
+    decisions.push({ taskId: task.id, attempt: attempts, failureHash: record.failureHash, decision: kind });
     return { ...task, attempts, failureHashes, status };
   });
 
@@ -569,6 +668,7 @@ function applyFailures(
     tasks: { ...tasksJson, tasks },
     aborted,
     ...(abortReason ? { abortReason } : {}),
+    decisions,
   };
 }
 
@@ -583,11 +683,36 @@ async function resetCandidate(candidatePath: string, sha: string): Promise<void>
   await gitOutput(candidatePath, ["reset", "--hard", sha]);
 }
 
+/** Emit one `retry` or `circuit.abort` event per failed task. */
+async function emitFailureDecisions(
+  telemetry: TelemetryContext,
+  decisions: FailureDecision[],
+  maxRetries: number
+): Promise<void> {
+  for (const item of decisions) {
+    const child = childTelemetryContext(telemetry, { taskId: item.taskId, attempt: item.attempt });
+    if (item.decision === "retry") {
+      await emitEvent(child, "retry", {
+        failureHash: item.failureHash,
+        nextAttempt: item.attempt + 1,
+        maxRetries,
+      });
+    } else {
+      await emitEvent(child, "circuit.abort", {
+        reason: item.decision,
+        failureHash: item.failureHash,
+        maxRetries,
+      });
+    }
+  }
+}
+
 async function writeVerifyFailureLog(
   repoRoot: string,
   runId: string,
   wave: number,
-  receipt: VerificationReceipt
+  receipt: VerificationReceipt,
+  telemetry: TelemetryContext
 ): Promise<string> {
   const lines: string[] = [];
   for (const check of receipt.tier1) {
@@ -605,7 +730,9 @@ async function writeVerifyFailureLog(
     lines.push(JSON.stringify(receipt, null, 2));
   }
   const target = join(logsDir(repoRoot, runId), `wave-${wave}-verify.log`);
-  await writeFileAtomic(target, `${redactSecrets(lines.join("\n\n"))}\n`);
+  const redacted = redactSecretsCounted(lines.join("\n\n"));
+  await writeFileAtomic(target, `${redacted.text}\n`);
+  await emitRedaction(telemetry, "wave.verify_log", redacted.count);
   return target;
 }
 
@@ -703,6 +830,13 @@ export async function executeWave(
     staggerMs: deps.staggerMs ?? config.wave.fanoutStaggerMs,
     delay: deps.delay,
   };
+  const model = config.harness.model;
+  const runTelemetry = createTelemetryContext({
+    repoRoot,
+    runId,
+    config: config.telemetry,
+    gitSha: preWaveSha,
+  });
 
   const baseResult = {
     runId,
@@ -753,9 +887,19 @@ export async function executeWave(
     }
   }
 
+  const waveTelemetry = childTelemetryContext(runTelemetry, { wave });
   const exhausted = runnable.filter(
     (task) => task.attempts >= config.circuitBreakers.maxWaveRetries
   );
+  if (exhausted.length > 0 && !input.dryRun) {
+    for (const task of exhausted) {
+      await emitEvent(childTelemetryContext(waveTelemetry, { taskId: task.id }), "circuit.abort", {
+        reason: "max_retries",
+        attempts: task.attempts,
+        maxRetries: config.circuitBreakers.maxWaveRetries,
+      });
+    }
+  }
   if (exhausted.length > 0) {
     return {
       ...baseResult,
@@ -782,6 +926,13 @@ export async function executeWave(
     ? runStartedMs + maxRunWallClockSec * 1000
     : Number.POSITIVE_INFINITY;
   if (Date.now() >= deadline) {
+    if (!input.dryRun) {
+      await emitEvent(waveTelemetry, "circuit.abort", {
+        reason: "deadline",
+        maxRunWallClockSec,
+        taskIds: runnable.map((task) => task.id),
+      });
+    }
     return {
       ...baseResult,
       wave,
@@ -846,6 +997,7 @@ export async function executeWave(
           inheritUserSettings: config.harness.inheritUserSettings,
           extraAllowedTools: pruned.tools,
           extraMcpServers: pruned.servers,
+          ...(model ? { model } : {}),
         })
       );
       plan.push({
@@ -884,6 +1036,15 @@ export async function executeWave(
     status: "running",
     updatedAt: new Date().toISOString(),
   });
+  const waveStartedAt = Date.now();
+  await emitEvent(waveTelemetry, "wave.start", {
+    harness: input.harness,
+    model: model ?? null,
+    taskIds: runnable.map((task) => task.id),
+    maxWorkers: input.maxWorkers,
+  });
+  const taskTelemetry = (task: Task): TelemetryContext =>
+    childTelemetryContext(waveTelemetry, { taskId: task.id, attempt: task.attempts + 1 });
 
   try {
     // Recreate worker worktrees from the candidate HEAD. Stale workers from a crashed
@@ -918,13 +1079,20 @@ export async function executeWave(
         launchEntries.push(entry);
       } catch (error) {
         const reason = `Failed to prepare worker worktree: ${errorMessage(error)}`;
-        outcomeById.set(entry.task.id, {
+        const failed: WorkerOutcome = {
           task: entry.task,
           ok: false,
           commits: [],
           reason,
           failureHash: hashText(reason, entry.worktreePath),
+        };
+        outcomeById.set(entry.task.id, failed);
+        await emitEvent(taskTelemetry(entry.task), "attempt.start", {
+          harness: input.harness,
+          model: model ?? null,
+          timeoutSec,
         });
+        await emitWorkerTelemetry(taskTelemetry(entry.task), failed, 0);
       }
     }
 
@@ -938,6 +1106,7 @@ export async function executeWave(
         budget: tasksJson.budget,
         mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
+        telemetry: taskTelemetry(entry.task),
       })
     );
     for (const outcome of launched) {
@@ -1027,14 +1196,20 @@ export async function executeWave(
       } else {
         await resetCandidate(candidatePath, preWaveSha);
         const receipt = await readReceipt(repoRoot, runId, verifyResult.sha);
+        const verifiedTelemetry = childTelemetryContext(waveTelemetry, { gitSha: verifyResult.sha });
         if (receipt) {
-          await writeVerifyFailureLog(repoRoot, runId, wave, receipt);
+          await writeVerifyFailureLog(repoRoot, runId, wave, receipt, verifiedTelemetry);
         }
         const failureHash = receipt ? receiptFailureHash(receipt) : hashText(verifyResult.sha, candidatePath);
         const applied = applyFailures(
           tasksJson,
           runnable.map((task) => ({ taskId: task.id, failureHash })),
           config
+        );
+        await emitFailureDecisions(
+          verifiedTelemetry,
+          applied.decisions,
+          config.circuitBreakers.maxWaveRetries
         );
         tasksAfter = applied.tasks;
         await writeTasks(repoRoot, runId, tasksAfter);
@@ -1058,6 +1233,11 @@ export async function executeWave(
         failureHash: outcome.failureHash ?? hashText(outcome.reason ?? "unknown", candidatePath),
       }));
       const applied = applyFailures(tasksJson, records, config);
+      await emitFailureDecisions(
+        waveTelemetry,
+        applied.decisions,
+        config.circuitBreakers.maxWaveRetries
+      );
       tasksAfter = applied.tasks;
       await writeTasks(repoRoot, runId, tasksAfter);
       await writeRunState(repoRoot, runId, {
@@ -1084,6 +1264,15 @@ export async function executeWave(
     } catch {
       // The original error is more useful than a secondary state-write error.
     }
+    await emitEvent(waveTelemetry, "wave.end", {
+      harness: input.harness,
+      model: model ?? null,
+      taskIds: runnable.map((task) => task.id),
+      status: "error",
+      passed: false,
+      errorName: error instanceof Error ? error.name : "Error",
+      durationMs: Date.now() - waveStartedAt,
+    });
     throw error;
   } finally {
     await cleanupWorkers(repoRoot, workerEntries, warnings);
@@ -1119,6 +1308,25 @@ export async function executeWave(
       ...(failureHash ? { failureHash } : {}),
     };
   });
+
+  const counts: Record<WaveTaskStatus, number> = { completed: 0, failed: 0, blocked: 0, skipped: 0 };
+  for (const task of taskResults) {
+    counts[task.status] += 1;
+  }
+  await emitEvent(
+    verifySummary ? childTelemetryContext(waveTelemetry, { gitSha: verifySummary.sha }) : waveTelemetry,
+    "wave.end",
+    {
+      harness: input.harness,
+      model: model ?? null,
+      taskIds: runnable.map((task) => task.id),
+      status: action,
+      passed,
+      counts,
+      durationMs: Date.now() - waveStartedAt,
+      ...(abortReason ? { abortReason } : {}),
+    }
+  );
 
   return {
     ...baseResult,

@@ -36,6 +36,48 @@ import {
   type RunState,
   type VerificationReceipt,
 } from "../state/store.js";
+import {
+  createTelemetryContext,
+  emitEvent,
+  emitRedaction,
+  type TelemetryContext,
+} from "../telemetry/index.js";
+
+const PROTECTED_VIOLATION = "Protected path modified: ";
+
+/** Emit `guard.trip` for drift and diff-guard violations. Never throws. */
+async function emitVerifyGuardTrips(
+  telemetry: TelemetryContext,
+  drift: VerificationReceipt["drift"],
+  guard: DiffGuardResult | null
+): Promise<void> {
+  if (drift.status === "conflicted") {
+    await emitEvent(telemetry, "guard.trip", {
+      guard: "drift",
+      paths: drift.conflictedFiles,
+      targetRef: drift.targetRef,
+    });
+  }
+  if (!guard || guard.ok) return;
+  const protectedPaths = guard.violations
+    .filter((violation) => violation.startsWith(PROTECTED_VIOLATION))
+    .map((violation) => violation.slice(PROTECTED_VIOLATION.length));
+  if (protectedPaths.length > 0) {
+    await emitEvent(telemetry, "guard.trip", { guard: "protected_path", paths: protectedPaths });
+  }
+  const sizeViolations = guard.violations.filter(
+    (violation) => !violation.startsWith(PROTECTED_VIOLATION)
+  );
+  if (sizeViolations.length > 0) {
+    await emitEvent(telemetry, "guard.trip", {
+      guard: "diff_size",
+      paths: guard.changedFiles,
+      totalFiles: guard.totalFiles,
+      totalLines: guard.totalLines,
+      violations: sizeViolations,
+    });
+  }
+}
 
 export const verifyInputSchema = z
   .object({
@@ -112,6 +154,13 @@ export async function runVerify(
   const config = loadedConfig ?? DEFAULT_LOOPSYNC_CONFIG;
   const detected = await detectProject(cwd);
   const sha = await currentHeadSha(cwd);
+  const telemetry = createTelemetryContext({
+    repoRoot,
+    runId: effectiveRunId,
+    config: config.telemetry,
+    gitSha: sha,
+    ...(input.wave !== undefined ? { wave: input.wave } : {}),
+  });
   const baseBranch =
     input.baseBranch ??
     state?.baseBranch ??
@@ -190,13 +239,20 @@ export async function runVerify(
     requiredResults.push(...results);
   } else {
     for (const check of detected.checks) {
+      let redactions = 0;
       const result = await runTier1Check(
         check,
         cwd,
         logDir,
         config.circuitBreakers.toolOutputMaxChars,
-        { config }
+        {
+          config,
+          onRedaction: (count) => {
+            redactions = count;
+          },
+        }
       );
+      await emitRedaction(telemetry, `verify.log.${check.id}`, redactions);
       tier1.push(result);
       if (check.required) {
         requiredResults.push(result);
@@ -208,6 +264,21 @@ export async function runVerify(
     resolveBaselinePath(repoRoot, config.project.baselinePath)
   );
   await applyBaselineToResults(tier1, baseline, cwd);
+  const requiredIds = config.project.adapter
+    ? null
+    : new Set(detected.checks.filter((check) => check.required).map((check) => check.id));
+  for (const result of tier1) {
+    await emitEvent(telemetry, "verify.check", {
+      checkId: result.id,
+      required: requiredIds ? requiredIds.has(result.id) : true,
+      durationMs: result.durationMs,
+      exitCode: result.exitCode,
+      passed: result.passed,
+      passedWithBaseline: result.passedWithBaseline,
+      failureHash: result.failureHash ?? null,
+    });
+  }
+  await emitVerifyGuardTrips(telemetry, drift, guard);
   const requiredOk = requiredResults.every(
     (result) => result.passed || result.passedWithBaseline
   );
@@ -311,6 +382,15 @@ export async function runVerify(
       estimatedCostUsd: judgeResult.estimatedCostUsd,
       ...(gateReason ? { reason: gateReason } : {}),
     };
+    await emitEvent(telemetry, "judge.verdict", {
+      mode: judgeResult.mode,
+      model: judgeResult.model,
+      verdict: judgeResult.overallVerdict,
+      confidence: minimumConfidence(judgeResult.verdicts),
+      latencyMs: judgeResult.latencyMs,
+      estimatedCostUsd: judgeResult.estimatedCostUsd,
+      criteria: judgeResult.verdicts.length,
+    });
 
     try {
       await appendJudgeEval(repoRoot, tier3Config.evalLogPath, {
@@ -363,6 +443,7 @@ export async function runVerify(
     ...(baseSha ? { baseSha } : {}),
   };
   const writtenReceiptPath = await writeReceipt(repoRoot, effectiveRunId, receipt);
+  await emitEvent(telemetry, "receipt.written", { sha, passed });
 
   if (state && runId) {
     await writeRunState(repoRoot, runId, {
