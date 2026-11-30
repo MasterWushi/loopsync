@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { actions } from "../actions/registry.js";
+import { maybeStartBackgroundUpdate } from "../actions/update.js";
 import { resolveRepoRoot } from "../git/worktree.js";
+import { VERSION } from "../version.js";
 import { MCP_SERVER_INSTRUCTIONS } from "./mcp-instructions.js";
-
-const VERSION = "0.1.0";
 
 function errorMessage(error: unknown): string {
   if (error instanceof z.ZodError) {
@@ -55,6 +56,10 @@ async function main(): Promise<void> {
   }
 
   await server.connect(new StdioServerTransport());
+  // Never awaited: the daily check must not delay the server handshake.
+  void maybeStartBackgroundUpdate({
+    cliPath: fileURLToPath(new URL("./loopsync.js", import.meta.url)),
+  });
 }
 
 main().catch((error: unknown) => {

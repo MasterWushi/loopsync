@@ -18,4 +18,6 @@ export const MCP_SERVER_INSTRUCTIONS = [
   "",
   "Landing on the local base branch needs no approval. Opening PRs, pushing, and creating",
   "issues need user approval.",
+  "",
+  "When the user asks to update or roll back loopsync, call update or rollback.",
 ].join("\n");

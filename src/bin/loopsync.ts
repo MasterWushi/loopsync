@@ -2,9 +2,8 @@
 import { z } from "zod";
 import { actions, getAction, type RegistryAction } from "../actions/registry.js";
 import { resolveRepoRoot } from "../git/worktree.js";
+import { VERSION } from "../version.js";
 import { parseArrayFlag, parseObjectFlag } from "./cli-args.js";
-
-const VERSION = "0.1.0";
 
 interface ParsedCli {
   command: string | null;
@@ -51,6 +50,14 @@ function parseArgv(argv: string[]): ParsedCli {
       continue;
     }
     if (arg === "--version" || arg === "-v") {
+      // `loopsync update --version v0.2.0` pins a release; anywhere else the
+      // bare flag still prints the CLI version.
+      const next = argv[index + 1];
+      if (parsed.command === "update" && next !== undefined && !next.startsWith("-")) {
+        parsed.input.version = next;
+        index += 1;
+        continue;
+      }
       parsed.version = true;
       continue;
     }

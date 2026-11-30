@@ -24,6 +24,7 @@ Tier 3 shadow judge, log extraction, and tool pruning are built. All V2 config i
 ```text
 src/bin/          CLI (loopsync.ts) and MCP stdio server (loopsync-mcp.ts)
 src/actions/      defineAction + one file per primitive; registry.ts exports all
+src/update/       self-update cache, releases, lock, build/smoke test, state
 src/adapters/     ecosystem detector, loopsync.json/yaml loader, shared types
 src/git/          drift (merge-tree), worktree lifecycle, gh wrapper
 src/verify/       Tier 1 runner, loud truncation, failure hashing; tier2.ts (preview),
@@ -46,6 +47,12 @@ npm run dev:mcp             # run the MCP server from source
 ```
 
 Keep the repo green: run `npm run typecheck && npm test` after each change.
+
+## Releases
+
+When the user asks to release loopsync, run `npm run release -- <next version>` from a clean
+`main`. The script runs typecheck, tests, and build, then bumps, commits, and tags locally. It
+never pushes. After it succeeds, ask the user before `git push origin main v<version>`.
 
 ## Conventions
 

@@ -11,7 +11,8 @@
     "dev:mcp": "tsx src/bin/loopsync-mcp.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

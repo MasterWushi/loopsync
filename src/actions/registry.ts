@@ -2,6 +2,8 @@ import type { z } from "zod";
 import type { ActionContext, ActionDefinition } from "./define-action.js";
 import { probeAction } from "./probe.js";
 import { initAction } from "./init.js";
+import { updateAction } from "./update.js";
+import { rollbackAction } from "./rollback.js";
 import { startAction } from "./start.js";
 import { waveAction } from "./wave.js";
 import { verifyAction } from "./verify.js";
@@ -33,6 +35,8 @@ function asRegistryAction(action: {
 export const actions: readonly RegistryAction[] = [
   asRegistryAction(probeAction),
   asRegistryAction(initAction),
+  asRegistryAction(updateAction),
+  asRegistryAction(rollbackAction),
   asRegistryAction(startAction),
   asRegistryAction(waveAction),
   asRegistryAction(verifyAction),

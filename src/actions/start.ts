@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
+import { syncRepoFiles } from "./repo-sync.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
 import { resolveDefaultBranch } from "../git/default-branch.js";
 import { gitOutput, isAncestorRef, refExists } from "../git/drift.js";
@@ -275,6 +276,15 @@ export const startAction = defineAction({
       (issueDefaultBranch ??
         (await resolveDefaultBranch(repoRoot, loadedConfig?.project.defaultBranch)))
     ).replace(/^origin\//, "");
+    const warnings: string[] = [];
+    // Repo-owned loopsync files move forward with the installed version, but only in
+    // a clean checkout of the base branch so no user work is mixed into the commit.
+    try {
+      const synced = await syncRepoFiles(repoRoot, baseBranch);
+      warnings.push(...synced.warnings);
+    } catch (error) {
+      warnings.push(`Could not check loopsync files in this repo: ${errorMessage(error)}`);
+    }
     const branchName = issue ? `loopsync/issue-${issue.number}` : `loopsync/${runId}`;
     const basePlan = await resolveBaseRef(repoRoot, baseBranch);
     const worktree = await createWorktree(repoRoot, branchName, basePlan.ref, runId);
@@ -357,7 +367,7 @@ export const startAction = defineAction({
     const stateFile = await writeRunState(repoRoot, runId, state);
 
     // Start never writes into the user's checkout. Missing skills are only an advisory.
-    const warnings: string[] = [...basePlan.warnings];
+    warnings.push(...basePlan.warnings);
     try {
       const missing = await missingBundledSkills(repoRoot);
       if (missing.length > 0) {

@@ -80,7 +80,7 @@ export const LOOPSYNC_MANAGED_BLOCK = [
   LOOPSYNC_BLOCK_END,
 ].join("\n");
 
-interface ManagedBlockPlan {
+export interface ManagedBlockPlan {
   status: Extract<InitFileStatus, "skipped" | "overwritten">;
   /** Replacement file; empty when the existing file must stay unchanged. */
   content: string;
@@ -92,7 +92,7 @@ interface ManagedBlockPlan {
  * A missing pair of markers appends the block after one blank line; a single marker is
  * treated as malformed so a hand-edited file is not rewritten.
  */
-function planManagedBlock(existing: string): ManagedBlockPlan {
+export function planManagedBlock(existing: string): ManagedBlockPlan {
   const start = existing.indexOf(LOOPSYNC_BLOCK_START);
   const end = existing.indexOf(LOOPSYNC_BLOCK_END);
   if (start === -1 && end === -1) {
@@ -410,10 +410,11 @@ async function ignoredPaths(repoRoot: string, paths: string[]): Promise<string[]
  * start from a clean checkout and can load the skills only from git, so they are forced
  * in with `git add -f` even under a broad rule such as `.claude/`.
  */
-async function commitInitFiles(
+export async function commitInitFiles(
   repoRoot: string,
   paths: string[],
   warnings: string[],
+  message: string = INIT_COMMIT_MESSAGE,
 ): Promise<InitCommitResult> {
   if (paths.length === 0) {
     return { committed: false, sha: null, paths: [] };
@@ -448,7 +449,7 @@ async function commitInitFiles(
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  await gitOutput(repoRoot, ["commit", "--only", "-m", INIT_COMMIT_MESSAGE, "--", ...paths]);
+  await gitOutput(repoRoot, ["commit", "--only", "-m", message, "--", ...paths]);
   const sha = (await gitOutput(repoRoot, ["rev-parse", "HEAD"])).trim();
   return { committed: true, sha, paths: changed };
 }

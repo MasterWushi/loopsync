@@ -27,7 +27,8 @@ export async function launchHarness(
   return new Promise<HarnessResult>((resolve, reject) => {
     const child = spawn(command.cmd, command.args, {
       cwd: options.cwd,
-      env: command.env ? { ...process.env, ...command.env } : process.env,
+      // Worker sessions never run an update of their own.
+      env: { ...process.env, ...command.env, LOOPSYNC_WORKER: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const chunks: string[] = [];

@@ -15,6 +15,8 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | :--- | :--- |
 | `loopsync probe` | Detect the ecosystem and Tier 1 checks; report git base metadata |
 | `loopsync init [--force] [--commit] [--verify] [--ready]` | Detect the stack and CI hints; scaffold `AGENTS.md`, `CLAUDE.md`, `loopsync.json`, and `.mcp.json` |
+| `loopsync update [--check] [--auto] [--version <v>]` | Install a newer release from the source repo; `loopsync-mcp` checks daily |
+| `loopsync rollback [--to <v>]` | Switch back to a previously installed release |
 | `loopsync start (--issue <N> \| --prompt "<text>")` | Start from an issue or a natural-language request; create an isolated worktree and run state |
 | `loopsync verify` | Run Tier 1 checks, drift check, protected-path guard; write a receipt |
 | `loopsync drift` | Side-effect-free `git merge-tree` drift check |
@@ -116,6 +118,26 @@ detected ecosystem and checks, and the verify result.
 - `--verify` runs `probe` and `verify` against the repo root and adds both results to the
   output. The command exits non-zero when `verify` fails; the init and commit results are still
   reported.
+
+## Updates
+
+Install once from a clone with `loopsync update`. It fetches the source repo into
+`$LOOPSYNC_HOME` (default `~/.local/share/loopsync`), builds the highest strict `vX.Y.Z` tag in
+`releases/`, smoke-tests it, points `current` at it, and links `loopsync` and `loopsync-mcp`
+into `$LOOPSYNC_BIN_DIR` (default `~/.local/bin`). No prereleases, branch builds, or pushes.
+
+- `loopsync-mcp` checks once a day and auto installs a new tag only after it has been seen for
+  24 hours. `LOOPSYNC_AUTO_UPDATE=on|check-only|off` controls this; `off` disables the check
+  too. `LOOPSYNC_UPDATE_COOLDOWN_HOURS` overrides the wait. Worker sessions never update.
+- `loopsync update --version vX.Y.Z` pins a release (including an older one).
+  `loopsync rollback [--to vX.Y.Z]` switches back; auto update will not reinstall the
+  rolled-back-from tag.
+- `loopsync start` moves the repo's bundled skills and existing managed loopsync block to the
+  installed version when the base checkout is clean, then commits only those files. Otherwise
+  it warns and leaves the checkout alone.
+- Maintainers: `npm run release -- X.Y.Z` checks, tests, builds, bumps, commits, and tags.
+  It never pushes; run the printed `git push origin main vX.Y.Z` after approval.
+  `LOOPSYNC_UPDATE_SOURCE` overrides the default `origin` remote.
 
 ## Loops
 
