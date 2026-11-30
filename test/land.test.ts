@@ -102,6 +102,46 @@ describe("land", () => {
     );
   });
 
+  it("records telemetry outcomes, a land event, and a run snapshot", async () => {
+    const { repo, runId, worktreePath } = await setupRun();
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+
+    await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    const telemetryDir = join(repo, ".loopsync", "telemetry", runId);
+    const outcomes = (await readFile(join(telemetryDir, "outcomes.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(outcomes.find((record) => record.kind === "review")).toMatchObject({
+      schema: 1,
+      runId,
+      gitSha: runSha,
+      passed: true,
+      reviewer: "alice",
+      summary: "Looks good",
+    });
+    expect(outcomes.find((record) => record.kind === "land")).toMatchObject({
+      landedSha: runSha,
+      baseBranch: "main",
+    });
+    const events = (await readFile(join(telemetryDir, "events.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.find((record) => record.kind === "land")).toMatchObject({
+      landedSha: runSha,
+      baseBranch: "main",
+    });
+
+    const snapshot = join(telemetryDir, "snapshot");
+    expect(await readFile(join(snapshot, "state.json"), "utf8")).toContain('"status": "landed"');
+    await access(join(snapshot, "SPEC.md"));
+    await access(join(snapshot, "tasks.json"));
+    await access(join(snapshot, "receipts", `${runSha}.json`));
+  });
+
   it("labels the Tier 3 eval log as a human pass after landing", async () => {
     const { repo, runId, worktreePath } = await setupRun();
     const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");

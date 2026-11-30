@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { actions } from "../actions/registry.js";
+import { invokeAction } from "../actions/define-action.js";
 import { maybeStartBackgroundUpdate } from "../actions/update.js";
 import { resolveRepoRoot } from "../git/worktree.js";
 import { VERSION } from "../version.js";
@@ -36,7 +37,12 @@ async function main(): Promise<void> {
       async (args: Record<string, unknown>) => {
         try {
           const parsed = action.inputSchema.parse(args ?? {});
-          const result = await action.handler(parsed, { repoRoot, cwd: process.cwd() });
+          const result = await invokeAction(
+            action,
+            parsed,
+            { repoRoot, cwd: process.cwd() },
+            "mcp"
+          );
           return {
             content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }],
           };

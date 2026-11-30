@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { defineAction } from "./define-action.js";
+import { actionTelemetryContext, defineAction } from "./define-action.js";
+import { emitEvent } from "../telemetry/index.js";
 import { currentHeadSha } from "../git/drift.js";
 import { publishDraftPr, type PublishDraftPrResult } from "../git/github.js";
 import {
@@ -93,6 +94,18 @@ export const prAction = defineAction({
         status: "pr_open",
         ...(result.number ? { prNumber: result.number } : {}),
         updatedAt: new Date().toISOString(),
+      });
+    }
+
+    if (runId !== "adhoc") {
+      const telemetry = await actionTelemetryContext(repoRoot, runId, { gitSha: sha });
+      await emitEvent(telemetry, "pr.open", {
+        pr: result.number,
+        url: result.url,
+        created: result.created,
+        branch: result.branch,
+        base: result.base,
+        sha,
       });
     }
 

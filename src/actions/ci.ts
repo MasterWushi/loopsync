@@ -23,7 +23,8 @@ import {
 } from "../state/store.js";
 import { extractFailures } from "../verify/extractor.js";
 import { labelJudgeEvals, resolveEvalLogPath } from "../verify/judge.js";
-import { defineAction } from "./define-action.js";
+import { actionTelemetryContext, defineAction } from "./define-action.js";
+import { emitEvent, emitOutcome } from "../telemetry/index.js";
 
 export const ciInputSchema = z
   .object({
@@ -184,6 +185,24 @@ export const ciAction = defineAction({
         });
         reruns.push({ databaseId: run.databaseId, status: "rerun" });
       }
+    }
+
+    // Telemetry: one `ci.result` event per call; an `outcomes.jsonl` label once CI is final.
+    const conclusion = ciOutcomeForHead(runsOnBranch, headSha);
+    const telemetry = await actionTelemetryContext(repoRoot, input.runId, { gitSha: headSha });
+    const pr = state.prNumber ?? null;
+    await emitEvent(telemetry, "ci.result", {
+      conclusion: conclusion ?? "pending",
+      pr,
+      sha: headSha,
+      branch,
+      runs: runsOnBranch.filter((run) => run.headSha === headSha).length,
+      failed: runs.length,
+      infra: runs.filter((run) => run.classification === "infra").length,
+      reruns: reruns.filter((rerun) => rerun.status === "rerun").length,
+    });
+    if (conclusion) {
+      await emitOutcome(telemetry, "ci", { conclusion, pr, sha: headSha });
     }
 
     // Tier 3 calibration: a final CI result labels the eval record for this run.

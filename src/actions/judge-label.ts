@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { defineAction } from "./define-action.js";
+import { actionTelemetryContext, defineAction } from "./define-action.js";
+import { emitOutcome } from "../telemetry/index.js";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
 import { labelJudgeEvals, resolveEvalLogPath } from "../verify/judge.js";
 
@@ -39,6 +40,13 @@ export const judgeLabelAction = defineAction({
       field: source === "ci" ? "ciOutcome" : "humanPrOutcome",
       outcome: input.outcome,
       ...(input.sha ? { commitSha: input.sha } : {}),
+    });
+    const telemetry = await actionTelemetryContext(ctx.repoRoot, input.runId);
+    await emitOutcome(telemetry, "judge_label", {
+      label: input.outcome,
+      source,
+      ...(input.sha ? { sha: input.sha } : {}),
+      labeled,
     });
     return {
       runId: input.runId,

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { z } from "zod";
 import { actions, getAction, type RegistryAction } from "../actions/registry.js";
+import { invokeAction } from "../actions/define-action.js";
 import { resolveRepoRoot } from "../git/worktree.js";
 import { VERSION } from "../version.js";
 import { parseArrayFlag, parseObjectFlag } from "./cli-args.js";
@@ -309,7 +310,12 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const repoRoot = process.env.LOOPSYNC_REPO_ROOT || (await resolveRepoRoot(process.cwd()));
-  const result = await action.handler(validated.data, { repoRoot, cwd: process.cwd() });
+  const result = await invokeAction(
+    action,
+    validated.data,
+    { repoRoot, cwd: process.cwd() },
+    "cli"
+  );
 
   if (parsed.json) {
     console.log(JSON.stringify(result, null, 2));

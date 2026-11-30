@@ -65,6 +65,37 @@ describe("clean", () => {
     expect(await readFile(join(repo, "README.md"), "utf8")).toBe("base\n");
   });
 
+  it("snapshots run state to telemetry and never deletes the telemetry directory", async () => {
+    const { repo, runId } = await setupRun();
+    const runDir = runDirectory(repo, runId);
+    await writeFixture(runDir, "receipts/abc.json", '{"passed":false}\n');
+    await writeFixture(runDir, "logs/verify.log", "boom\n");
+    const telemetryDir = join(repo, ".loopsync", "telemetry", runId);
+    await writeFixture(telemetryDir, "events.jsonl", '{"kind":"earlier"}\n');
+
+    await cleanAction.handler({ runId }, { repoRoot: repo });
+
+    await expect(access(runDir)).rejects.toThrow();
+    const snapshot = join(telemetryDir, "snapshot");
+    expect(await readFile(join(snapshot, "SPEC.md"), "utf8")).toContain("Clean me");
+    await access(join(snapshot, "tasks.json"));
+    expect(JSON.parse(await readFile(join(snapshot, "state.json"), "utf8"))).toMatchObject({
+      runId,
+    });
+    expect(await readFile(join(snapshot, "receipts", "abc.json"), "utf8")).toContain("passed");
+    expect(await readFile(join(snapshot, "logs", "verify.log"), "utf8")).toBe("boom\n");
+    const events = (await readFile(join(telemetryDir, "events.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events[0]).toEqual({ kind: "earlier" });
+    expect(events.find((record) => record.kind === "clean")).toMatchObject({
+      schema: 1,
+      runId,
+      force: false,
+    });
+  });
+
   it("refuses a dirty worktree without force, then removes it with force", async () => {
     const { repo, runId, worktreePath } = await setupRun();
     await writeFixture(worktreePath, "dirty.txt", "dirty\n");

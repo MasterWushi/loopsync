@@ -1,8 +1,9 @@
 import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { cleanRun } from "./clean.js";
-import { defineAction } from "./define-action.js";
+import { cleanRun, snapshotRunForTelemetry } from "./clean.js";
+import { actionTelemetryContext, defineAction } from "./define-action.js";
+import { emitEvent, emitOutcome } from "../telemetry/index.js";
 import { runVerify } from "./verify.js";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
 import { currentHeadSha, gitOutput, isAncestorRef, refExists } from "../git/drift.js";
@@ -272,16 +273,40 @@ export const landAction = defineAction({
     const cleaned: string[] = [];
     const warnings: string[] = [];
 
+    // Telemetry: never fails land.
+    const telemetry = await actionTelemetryContext(repoRoot, runId, { gitSha: landedSha });
+    await snapshotRunForTelemetry(repoRoot, runId, telemetry.enabled !== false);
+    await emitOutcome(telemetry, "review", {
+      passed: input.review.passed,
+      reviewer: input.review.reviewer,
+      summary: input.review.summary,
+    });
+    await emitOutcome(telemetry, "land", { landedSha, baseBranch: target });
+    await emitEvent(telemetry, "land", {
+      landedSha,
+      baseBranch: target,
+      rebased,
+      ...(verify ? { verifyPassed: verify.passed } : {}),
+    });
+
     // A successful land means a human accepted the run: label the Tier 3 record.
     // Calibration labeling must never fail land.
     try {
       const config = (await loadLoopsyncConfig(repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
-      await labelJudgeEvals(repoRoot, config.verification.tier3.evalLogPath, {
+      const labeled = await labelJudgeEvals(repoRoot, config.verification.tier3.evalLogPath, {
         runId,
         commitSha: landedSha,
         field: "humanPrOutcome",
         outcome: "pass",
       });
+      if (labeled > 0) {
+        await emitOutcome(telemetry, "judge_label", {
+          label: "pass",
+          source: "human",
+          sha: landedSha,
+          labeled,
+        });
+      }
     } catch (error) {
       warnings.push(
         `Landing succeeded, but Tier 3 calibration labeling failed: ${errorMessage(error)}`

@@ -1,10 +1,51 @@
-import { access, rm } from "node:fs/promises";
+import { access, cp, mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
-import { defineAction } from "./define-action.js";
+import { actionTelemetryContext, defineAction } from "./define-action.js";
 import { gitOutput, isAncestorRef, refExists } from "../git/drift.js";
 import { removeWorktree } from "../git/worktree.js";
 import { readRunState, runDirectory, type RunState } from "../state/store.js";
+import { emitEvent, telemetrySnapshotDirectory } from "../telemetry/index.js";
+
+/** Run-state entries copied to `.loopsync/telemetry/<runId>/snapshot/`. */
+export const TELEMETRY_SNAPSHOT_ENTRIES = [
+  "SPEC.md",
+  "tasks.json",
+  "state.json",
+  "receipts",
+  "logs",
+] as const;
+
+/**
+ * Copy the run's SPEC, tasks, state, receipts, and logs to the telemetry snapshot directory.
+ * Missing entries are skipped. Never throws. Returns the entries that were copied.
+ */
+export async function snapshotRunForTelemetry(
+  repoRoot: string,
+  runId: string,
+  enabled = true
+): Promise<string[]> {
+  if (!enabled) return [];
+  const copied: string[] = [];
+  try {
+    const source = runDirectory(repoRoot, runId);
+    const target = telemetrySnapshotDirectory(repoRoot, runId);
+    await mkdir(target, { recursive: true });
+    for (const entry of TELEMETRY_SNAPSHOT_ENTRIES) {
+      const from = join(source, entry);
+      if (!(await pathExists(from))) continue;
+      try {
+        await cp(from, join(target, entry), { recursive: true, force: true });
+        copied.push(entry);
+      } catch {
+        // Skip an entry that cannot be copied; keep the rest.
+      }
+    }
+  } catch {
+    // Telemetry never blocks clean or land.
+  }
+  return copied;
+}
 
 export const cleanInputSchema = z
   .object({
@@ -167,10 +208,22 @@ export async function cleanRun(
     kept.push(`Branch ${branch} is not merged into ${baseBranch}; kept it (pass force to delete).`);
   }
 
+  const telemetry = await actionTelemetryContext(repoRoot, runId);
   if (!options.keepRunDirectory && (await pathExists(runDir))) {
+    // Failed runs are the most useful data: copy the run state before it is deleted.
+    await snapshotRunForTelemetry(repoRoot, runId, telemetry.enabled !== false);
     await rm(runDir, { recursive: true, force: true });
     removed.push(runDir);
   }
+  // `.loopsync/telemetry/<runId>/` is outside the run directory and is never removed.
+
+  await emitEvent(telemetry, "clean", {
+    force: options.force ?? false,
+    keptRunDirectory: options.keepRunDirectory ?? false,
+    removed: removed.length,
+    kept: kept.length,
+    warnings: warnings.length,
+  });
 
   return { runId, removed, kept, warnings };
 }
