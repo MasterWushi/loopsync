@@ -751,9 +751,12 @@ export async function executeWave(
     };
   }
 
-  const runStartedMs = Date.parse(state.startedAt ?? state.createdAt);
+  // The run's wall-clock budget starts at the first wave, not when `start` created the plan.
+  const startedAt = state.startedAt ?? new Date().toISOString();
+  const runStartedMs = Date.parse(startedAt);
+  const maxRunWallClockSec = tasksJson.budget.maxRunWallClockSec;
   const deadline = Number.isFinite(runStartedMs)
-    ? runStartedMs + config.circuitBreakers.maxRunWallClockSec * 1000
+    ? runStartedMs + maxRunWallClockSec * 1000
     : Number.POSITIVE_INFINITY;
   if (Date.now() >= deadline) {
     return {
@@ -766,13 +769,13 @@ export async function executeWave(
       currentWave: tasksJson.currentWave,
       passed: false,
       action: "aborted",
-      abortReason: `Run wall clock exceeded maxRunWallClockSec (${config.circuitBreakers.maxRunWallClockSec}s)`,
+      abortReason: `Run wall clock exceeded maxRunWallClockSec (${maxRunWallClockSec}s)`,
       warnings: [],
     };
   }
 
   const mcpConfigDir = join(runDirectory(repoRoot, runId), "mcp");
-  const timeoutSec = workerTimeoutSec(deadline, config.circuitBreakers.maxTaskWallClockSec);
+  const timeoutSec = workerTimeoutSec(deadline, tasksJson.budget.maxTaskWallClockSec);
   const workerEntries: WorkerEntry[] = [];
   for (const task of runnable) {
     const workerName = `${runId}--${task.id}`;
@@ -851,6 +854,7 @@ export async function executeWave(
 
   await writeRunState(repoRoot, runId, {
     ...state,
+    startedAt,
     status: "running",
     updatedAt: new Date().toISOString(),
   });
@@ -958,6 +962,7 @@ export async function executeWave(
         await resetCandidate(candidatePath, preWaveSha);
         await writeRunState(repoRoot, runId, {
           ...state,
+          startedAt,
           status: "failed",
           updatedAt: new Date().toISOString(),
         });
@@ -985,6 +990,7 @@ export async function executeWave(
         await writeTasks(repoRoot, runId, tasksAfter);
         await writeRunState(repoRoot, runId, {
           ...state,
+          startedAt,
           status: "verified",
           currentWave: tasksAfter.currentWave,
           updatedAt: new Date().toISOString(),
@@ -1007,6 +1013,7 @@ export async function executeWave(
         await writeTasks(repoRoot, runId, tasksAfter);
         await writeRunState(repoRoot, runId, {
           ...state,
+          startedAt,
           status: "failed",
           currentWave: tasksAfter.currentWave,
           updatedAt: new Date().toISOString(),
@@ -1028,6 +1035,7 @@ export async function executeWave(
       await writeTasks(repoRoot, runId, tasksAfter);
       await writeRunState(repoRoot, runId, {
         ...state,
+        startedAt,
         status: "failed",
         currentWave: tasksAfter.currentWave,
         updatedAt: new Date().toISOString(),
@@ -1042,6 +1050,7 @@ export async function executeWave(
     try {
       await writeRunState(repoRoot, runId, {
         ...state,
+        startedAt,
         status: "failed",
         updatedAt: new Date().toISOString(),
       });

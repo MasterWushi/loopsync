@@ -74,7 +74,7 @@ export const runStateSchema = z.object({
   currentWave: z.number().int().nonnegative().default(0),
   ciReruns: z.array(ciRerunRecordSchema).default([]),
   createdAt: z.string().default(() => new Date().toISOString()),
-  /** When the run's wall-clock budget started; falls back to createdAt for older state. */
+  /** When the run's wall-clock budget started; written by the run's first `wave`. */
   startedAt: z.string().optional(),
   /** Set by `land`: the run branch tip that was merged into the local base branch. */
   landedSha: z.string().optional(),

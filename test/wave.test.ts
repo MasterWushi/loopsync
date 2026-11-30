@@ -111,6 +111,7 @@ async function writeFakeHarness(root: string): Promise<string> {
     [
       "#!/bin/sh",
       "set -eu",
+      'if [ -n "${FAKE_SLEEP:-}" ]; then sleep "$FAKE_SLEEP"; fi',
       'if [ "${FAKE_MODE:-ok}" = "fail" ]; then',
       '  echo "fake harness failure" >&2',
       "  exit 1",
@@ -162,12 +163,14 @@ describe("wave action", () => {
   let savedClaudeBin: string | undefined;
   let savedFakeMode: string | undefined;
   let savedFakeFile: string | undefined;
+  let savedFakeSleep: string | undefined;
 
   beforeEach(async () => {
     root = await makeTempDir("loopsync-wave-");
     savedClaudeBin = process.env.LOOPSYNC_CLAUDE_BIN;
     savedFakeMode = process.env.FAKE_MODE;
     savedFakeFile = process.env.FAKE_FILE;
+    savedFakeSleep = process.env.FAKE_SLEEP;
   });
 
   afterEach(async () => {
@@ -175,6 +178,7 @@ describe("wave action", () => {
       ["LOOPSYNC_CLAUDE_BIN", savedClaudeBin],
       ["FAKE_MODE", savedFakeMode],
       ["FAKE_FILE", savedFakeFile],
+      ["FAKE_SLEEP", savedFakeSleep],
     ] as const) {
       if (value === undefined) {
         delete process.env[key];
@@ -444,6 +448,77 @@ describe("wave action", () => {
     expect(await readdir(join(fixture.repo, ".loopsync", "worktrees"))).toEqual(worktreesBefore);
     expect(await fileExists(logsDir(fixture.repo, RUN_ID))).toBe(false);
     expect(await fileExists(join(runDirectory(fixture.repo, RUN_ID), "mcp"))).toBe(false);
+  });
+
+  it("--dry-run uses the tasks.json run wall clock over the config value", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    await writeFixture(
+      fixture.repo,
+      "loopsync.json",
+      JSON.stringify({ circuitBreakers: { maxRunWallClockSec: 1 } })
+    );
+    const tasks = await readTasks(fixture.repo, RUN_ID);
+    tasks.budget.maxRunWallClockSec = 3600;
+    await writeTasks(fixture.repo, RUN_ID, tasks);
+    const state = await readRunState(fixture.repo, RUN_ID);
+    await writeRunState(fixture.repo, RUN_ID, {
+      ...state,
+      startedAt: new Date(Date.now() - 10_000).toISOString(),
+    });
+
+    const result = await executeWave(
+      waveInputSchema.parse({ runId: RUN_ID, dryRun: true }),
+      { repoRoot: fixture.repo }
+    );
+
+    expect(result.action).toBe("planned");
+    expect(result.plan).toHaveLength(1);
+  });
+
+  it("uses the tasks.json task wall clock over the config value", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "Slow" }] });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    process.env.FAKE_SLEEP = "2";
+    await writeFixture(
+      fixture.repo,
+      "loopsync.json",
+      JSON.stringify({ circuitBreakers: { maxTaskWallClockSec: 1 } })
+    );
+    const tasks = await readTasks(fixture.repo, RUN_ID);
+    tasks.budget.maxTaskWallClockSec = 60;
+    await writeTasks(fixture.repo, RUN_ID, tasks);
+
+    const result = await runWave(fixture.repo, NO_WAIT);
+
+    expect(result.passed).toBe(true);
+    expect(result.tasks[0]).toMatchObject({ taskId: "T1", status: "completed" });
+  });
+
+  it("writes startedAt when the first wave begins", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    const before = await readRunState(fixture.repo, RUN_ID);
+    expect(before.startedAt).toBeUndefined();
+
+    await runWave(fixture.repo, NO_WAIT);
+
+    const after = await readRunState(fixture.repo, RUN_ID);
+    expect(after.startedAt).toBeDefined();
+    expect(Date.parse(after.startedAt!)).toBeGreaterThanOrEqual(Date.parse(before.createdAt));
+  });
+
+  it("keeps an existing startedAt when later waves run", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    const state = await readRunState(fixture.repo, RUN_ID);
+    const startedAt = new Date(Date.now() - 5_000).toISOString();
+    await writeRunState(fixture.repo, RUN_ID, { ...state, startedAt });
+
+    await runWave(fixture.repo, NO_WAIT);
+
+    const after = await readRunState(fixture.repo, RUN_ID);
+    expect(after.startedAt).toBe(startedAt);
   });
 
   it("fails the task and restores the candidate on a cherry-pick conflict", async () => {
