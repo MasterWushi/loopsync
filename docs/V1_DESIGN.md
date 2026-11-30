@@ -111,3 +111,27 @@ maxIssues: 1
   (up to `maxIssues`): `start` → `wave` until all tasks are done or a breaker trips → `verify` → `pr`.
   `start` seeds one task from the issue when no `tasks.json` plan exists yet.
 - Sequential across issues. Stops at the first breaker trip. Never merges.
+
+## 8. Worktree dependency setup
+
+A fresh git worktree has no `node_modules` or `.venv`, so Tier 1 fails on missing dependencies.
+Every loopsync-created worktree (`start` candidate, `wave` workers, `baseline` temp worktree) runs
+`setupWorktree(repoRoot, worktreePath, config, project)` from `src/git/worktree-setup.ts` right
+after `git worktree add`:
+
+- `worktree.setup.linkPaths` (optional) lists directories to link from the main checkout into the
+  worktree. Defaults by detected ecosystem: Node -> `node_modules`, Python -> `.venv`, other
+  ecosystems -> nothing. A configured list replaces the defaults. Only paths that exist in the
+  main checkout are linked; a path that already exists in the worktree (for example a tracked
+  file) is left alone.
+- Every linked path is appended as `/<path>` (no trailing slash; `node_modules/` does not match a
+  symlink) to the untracked `<git-common-dir>/info/exclude`. Lines are de-duplicated. Tracked
+  files are never edited.
+- `worktree.setup.commands` (`{ id, cmd, timeoutSec }`, default `timeoutSec` 600) then run in the
+  worktree through the Tier 1 runner: redacted output, loud truncation at `toolOutputMaxChars`,
+  full log under `.loopsync/`. A non-zero exit fails the operation with the command id, exit code,
+  and log path.
+
+`wave` warns when a worker's changed paths include a file from `guards.lockfiles`: the shared
+linked dependency directory may be stale. `--dry-run` paths only plan; they create no worktree and
+run no setup.

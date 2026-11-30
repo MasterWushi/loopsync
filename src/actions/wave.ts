@@ -6,10 +6,12 @@ import { defineAction, type ActionContext } from "./define-action.js";
 import { runVerify, type VerifyResult } from "./verify.js";
 import {
   DEFAULT_LOOPSYNC_CONFIG,
+  detectProject,
   loadLoopsyncConfig,
   type LoopsyncConfig,
 } from "../adapters/detector.js";
 import { currentHeadSha, gitOutput } from "../git/drift.js";
+import { setupWorktree } from "../git/worktree-setup.js";
 import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/worktree.js";
 import { evaluateFailureHash, matchesGlob, redactSecrets } from "../guards/circuit-breaker.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
@@ -107,6 +109,7 @@ interface WorkerOutcome {
   ok: boolean;
   commits: string[];
   commitSha?: string;
+  changedPaths?: string[];
   reason?: string;
   failureHash?: string;
   excerpt?: string;
@@ -335,6 +338,7 @@ async function inspectWorker(
   }
 
   let commits: string[] = [];
+  let changed: string[] = [];
   try {
     await assertInsideWorktree(entry.worktreePath, entry.worktreePath);
 
@@ -354,7 +358,7 @@ async function inspectWorker(
       problems.push("Worker made no commits");
     }
 
-    const changed = splitLines(
+    changed = splitLines(
       await gitOutput(entry.worktreePath, ["diff", "--name-only", `${options.baseSha}..HEAD`])
     );
     if (changed.length === 0) {
@@ -379,13 +383,14 @@ async function inspectWorker(
   }
 
   if (problems.length === 0) {
-    return { task: entry.task, ok: true, commits };
+    return { task: entry.task, ok: true, commits, changedPaths: changed };
   }
   const reason = problems.join("; ");
   return {
     task: entry.task,
     ok: false,
     commits: [],
+    changedPaths: changed,
     reason,
     failureHash: hashText(`${reason}\n${tail(result.excerpt, 1000)}`, entry.worktreePath),
     excerpt: tail(result.excerpt, 1000),
@@ -821,6 +826,7 @@ export async function executeWave(
   try {
     // Recreate worker worktrees from the candidate HEAD. Stale workers from a crashed
     // invocation are removed first.
+    const detected = await detectProject(repoRoot);
     const launchEntries: WorkerEntry[] = [];
     for (const entry of workerEntries) {
       try {
@@ -832,6 +838,10 @@ export async function executeWave(
           throw new Error(`Worker branch ${entry.branch} is still checked out in another worktree`);
         }
         await createWorktree(repoRoot, entry.branch, preWaveSha, `${runId}--${entry.task.id}`);
+        await setupWorktree(repoRoot, entry.worktreePath, config, detected, {
+          logDir: logsDir(repoRoot, runId),
+          maxChars: config.circuitBreakers.toolOutputMaxChars,
+        });
         entry.prompt = await buildWorkerPrompt({
           candidatePath,
           repoRoot,
@@ -844,7 +854,7 @@ export async function executeWave(
         });
         launchEntries.push(entry);
       } catch (error) {
-        const reason = `Failed to create worker worktree: ${errorMessage(error)}`;
+        const reason = `Failed to prepare worker worktree: ${errorMessage(error)}`;
         outcomeById.set(entry.task.id, {
           task: entry.task,
           ok: false,
@@ -887,6 +897,21 @@ export async function executeWave(
       .map((task) => outcomeById.get(task.id))
       .filter((outcome): outcome is WorkerOutcome => outcome !== undefined);
     const failures = finalOutcomes.filter((outcome) => !outcome.ok);
+
+    // Workers share the linked dependency directory, so a lockfile change can make it stale.
+    for (const outcome of finalOutcomes) {
+      for (const changedPath of outcome.changedPaths ?? []) {
+        if (!matchesGlob(changedPath, config.guards.lockfiles)) {
+          continue;
+        }
+        const warning =
+          `Task ${outcome.task.id} changed ${changedPath}; ` +
+          "the shared linked dependency directory may be stale.";
+        if (!warnings.includes(warning)) {
+          warnings.push(warning);
+        }
+      }
+    }
 
     if (failures.length === 0) {
       let verifyResult: VerifyResult;

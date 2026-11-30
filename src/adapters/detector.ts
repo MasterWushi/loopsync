@@ -12,6 +12,15 @@ export const tier1CheckSchema = z.object({
 
 export type Tier1Check = z.infer<typeof tier1CheckSchema>;
 
+/** Same shape as a Tier 1 check without `required`: any setup command failure fails the operation. */
+export const worktreeSetupCommandSchema = z.object({
+  id: z.string().min(1),
+  cmd: z.string().min(1),
+  timeoutSec: z.number().int().positive().default(600),
+});
+
+export type WorktreeSetupCommand = z.infer<typeof worktreeSetupCommandSchema>;
+
 export const DEFAULT_PROTECTED_PATHS = [
   ".github/workflows/**",
   "infra/terraform/**",
@@ -50,6 +59,17 @@ export const loopsyncConfigSchema = z.object({
   verification: z
     .object({
       tier1: z.array(tier1CheckSchema).default([]),
+    })
+    .default({}),
+  worktree: z
+    .object({
+      setup: z
+        .object({
+          /** Paths to symlink from the main checkout; absent means ecosystem defaults. */
+          linkPaths: z.array(z.string().min(1)).optional(),
+          commands: z.array(worktreeSetupCommandSchema).default([]),
+        })
+        .default({}),
     })
     .default({}),
   circuitBreakers: z

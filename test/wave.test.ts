@@ -327,6 +327,19 @@ describe("wave action", () => {
     expect(tasks.tasks[0]?.status).toBe("blocked");
   });
 
+  it("warns when a worker changes a lockfile", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "Lockfile" }] });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    process.env.FAKE_FILE = "package-lock.json";
+
+    const result = await runWave(fixture.repo, NO_WAIT);
+
+    expect(result.passed).toBe(true);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain("package-lock.json");
+    expect(result.warnings[0]).toContain("shared linked dependency directory may be stale");
+  });
+
   it("--dry-run prints the plan and changes nothing", async () => {
     const fixture = await setupRun(root, {
       tasks: [

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { defineAction } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
 import { gitOutput, refExists } from "../git/drift.js";
+import { setupWorktree } from "../git/worktree-setup.js";
 import { ensureLoopsyncGitignored } from "../git/worktree.js";
 import { writeJsonAtomic } from "../state/store.js";
 import {
@@ -109,6 +110,10 @@ export const baselineAction = defineAction({
 
       // Detection runs at the base commit, so the baseline matches what was failing there.
       const detected = await detectProject(worktreePath);
+      await setupWorktree(repoRoot, worktreePath, config, detected, {
+        logDir,
+        maxChars: config.circuitBreakers.toolOutputMaxChars,
+      });
       const checks: Record<string, BaselineCheck> = {};
       const summaries: BaselineCheckSummary[] = [];
 
