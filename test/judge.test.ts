@@ -10,6 +10,7 @@ import {
   buildEvidenceBundle,
   combineWithTier1,
   EVIDENCE_BUNDLE_KEYS,
+  labelJudgeEvals,
   OpenAICompatibleJudge,
   parseAcceptanceCriteria,
   type AcceptanceCriterion,
@@ -440,6 +441,84 @@ describe("judge eval log", () => {
     await expect(
       appendJudgeEval(dir, "/tmp/elsewhere/judge.jsonl", makeEvalRecord())
     ).rejects.toThrow(/inside the repository root/);
+  });
+
+  it("labels matching records, keeps malformed lines, and leaves other runs alone", async () => {
+    const evalLog = ".loopsync/judge-eval.jsonl";
+    const records = [
+      makeEvalRecord({ commitSha: "sha-a" }),
+      makeEvalRecord({ commitSha: "sha-b" }),
+      makeEvalRecord({ commitSha: "sha-a", judgeVerdict: "fail" }),
+    ];
+    await writeFixture(
+      dir,
+      evalLog,
+      [
+        ...records.map((record) => JSON.stringify(record)),
+        "not json",
+        JSON.stringify(makeEvalRecord({ runId: "other-run" })),
+      ].join("\n") + "\n"
+    );
+
+    const labeled = await labelJudgeEvals(dir, evalLog, {
+      runId: "run-1",
+      commitSha: "sha-a",
+      field: "humanPrOutcome",
+      outcome: "pass",
+    });
+
+    expect(labeled).toBe(2);
+    const lines = (await readFile(join(dir, evalLog), "utf8")).split("\n");
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      commitSha: "sha-a",
+      humanPrOutcome: "pass",
+      ciOutcome: null,
+    });
+    expect(JSON.parse(lines[1]!)).toMatchObject({
+      commitSha: "sha-b",
+      humanPrOutcome: null,
+    });
+    expect(JSON.parse(lines[2]!)).toMatchObject({
+      commitSha: "sha-a",
+      humanPrOutcome: "pass",
+      judgeVerdict: "fail",
+    });
+    expect(lines[3]).toBe("not json");
+    expect(JSON.parse(lines[4]!).humanPrOutcome).toBeNull();
+  });
+
+  it("falls back to the newest run record when no commit matches", async () => {
+    const evalLog = ".loopsync/judge-eval.jsonl";
+    await writeFixture(
+      dir,
+      evalLog,
+      [
+        JSON.stringify(makeEvalRecord({ commitSha: "older" })),
+        JSON.stringify(makeEvalRecord({ commitSha: "newest" })),
+      ].join("\n") + "\n"
+    );
+
+    const labeled = await labelJudgeEvals(dir, evalLog, {
+      runId: "run-1",
+      commitSha: "missing",
+      field: "ciOutcome",
+      outcome: "fail",
+    });
+
+    expect(labeled).toBe(1);
+    const lines = (await readFile(join(dir, evalLog), "utf8")).split("\n");
+    expect(JSON.parse(lines[0]!).ciOutcome).toBeNull();
+    expect(JSON.parse(lines[1]!).ciOutcome).toBe("fail");
+  });
+
+  it("returns zero when the eval log does not exist", async () => {
+    expect(
+      await labelJudgeEvals(dir, ".loopsync/missing.jsonl", {
+        runId: "run-1",
+        field: "humanPrOutcome",
+        outcome: "pass",
+      })
+    ).toBe(0);
   });
 });
 

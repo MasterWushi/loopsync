@@ -33,6 +33,7 @@ describe("actions", () => {
       "verify",
       "receipt",
       "judge-report",
+      "judge-label",
       "preview",
       "baseline",
       "drift",

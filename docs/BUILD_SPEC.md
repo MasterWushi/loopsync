@@ -30,7 +30,7 @@
 * **Three-Tier Verification & System 1 Caveats:**
   * **Tier 1 (Deterministic):** `format:check → lint → typecheck → arch-boundaries → affected-tests → full-tests → build`.
   * **Tier 2 (Runtime/Visual — V2):** Headless Playwright CLI (`@playwright/cli`) ARIA snapshots (10x–100x smaller than raw HTML) + ephemeral server smoke tests.
-  * **Tier 3 (Independent Evidence Judge — V2):** Fast single-forward-pass System 1 models (Cloudflare Clef/Cleric, Jev) grade acceptance criteria strictly against raw artifacts (`git diff`, exit codes, logs)—never the agent's narrative. Default to **shadow mode** (`.loopsync/judge-eval.jsonl`) until calibrated (Cohen's κ ≥ 0.75, False Pass Rate ≤ 2%), with confidence-gated fallback to a cross-family frontier model.
+  * **Tier 3 (Independent Evidence Judge — V2):** Fast single-forward-pass System 1 models (Cloudflare Clef/Cleric, Jev) grade acceptance criteria strictly against raw artifacts (`git diff`, exit codes, logs)—never the agent's narrative. Default to **shadow mode** (`.loopsync/judge-eval.jsonl`) until calibrated (Cohen's κ ≥ 0.75, False Pass Rate ≤ 2%), with confidence-gated fallback to a cross-family frontier model. Calibration labels come from `loopsync land` (successful land sets `humanPrOutcome: pass` for the landed head), `loopsync ci` (a final CI result sets `ciOutcome`), and `loopsync judge-label` (explicit human/CI labels, including rejected runs). `loopsync judge-report` uses `humanPrOutcome ?? ciOutcome`.
 
 ### Code-Enforced Git & `gh` CLI Safety Traps
 Every one of these traps MUST be prevented in code:

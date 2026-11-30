@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { tier3ConfigSchema, type Tier3Config } from "../adapters/detector.js";
 import { redactSecrets } from "../guards/circuit-breaker.js";
-import type { Tier2Receipt } from "../state/store.js";
+import { writeFileAtomic, type Tier2Receipt } from "../state/store.js";
 import { truncateLoudly, type CommandResult } from "./tier1.js";
 import { redactText } from "./tier2.js";
 
@@ -616,4 +616,92 @@ export async function appendJudgeEval(
   await mkdir(dirname(target), { recursive: true });
   await appendFile(target, `${redactSecrets(JSON.stringify(parsed))}\n`, "utf8");
   return target;
+}
+
+export type JudgeLabelField = "ciOutcome" | "humanPrOutcome";
+export type JudgeOutcome = "pass" | "fail";
+
+export interface LabelJudgeEvalsParams {
+  runId: string;
+  /** Prefer records for this commit. Falls back to the newest record for the run. */
+  commitSha?: string;
+  field: JudgeLabelField;
+  outcome: JudgeOutcome;
+}
+
+/**
+ * Rewrite the Tier 3 eval log atomically, labeling records for one run.
+ * Without `commitSha` every record for the run is labeled. With it, only
+ * matching records are labeled; when none match, the newest run record is.
+ * Malformed lines and records for other runs are preserved byte-for-byte.
+ */
+export async function labelJudgeEvals(
+  repoRoot: string,
+  evalLogPath: string,
+  params: LabelJudgeEvalsParams
+): Promise<number> {
+  const target = resolveEvalLogPath(repoRoot, evalLogPath);
+  let raw: string;
+  try {
+    raw = await readFile(target, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return 0;
+    }
+    throw error;
+  }
+
+  const lines = raw.split("\n");
+  const records: Array<JudgeEvalRecord | null> = lines.map((line) => {
+    if (line.trim().length === 0) {
+      return null;
+    }
+    try {
+      const parsed = judgeEvalRecordSchema.safeParse(JSON.parse(line));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  });
+
+  let shaMatched = false;
+  let newestRunIndex = -1;
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index];
+    if (!record || record.runId !== params.runId) {
+      continue;
+    }
+    newestRunIndex = index;
+    if (params.commitSha !== undefined && record.commitSha === params.commitSha) {
+      shaMatched = true;
+    }
+  }
+
+  let labeled = 0;
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index];
+    if (!record || record.runId !== params.runId) {
+      continue;
+    }
+    const targetRecord =
+      params.commitSha === undefined
+        ? true
+        : shaMatched
+          ? record.commitSha === params.commitSha
+          : index === newestRunIndex;
+    if (!targetRecord) {
+      continue;
+    }
+    const updated: JudgeEvalRecord = { ...record };
+    updated[params.field] = params.outcome;
+    records[index] = updated;
+    lines[index] = JSON.stringify(updated);
+    labeled += 1;
+  }
+
+  if (labeled === 0) {
+    return 0;
+  }
+  await writeFileAtomic(target, lines.join("\n"));
+  return labeled;
 }

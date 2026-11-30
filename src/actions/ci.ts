@@ -1,3 +1,4 @@
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
@@ -21,6 +22,7 @@ import {
   type RunState,
 } from "../state/store.js";
 import { extractFailures } from "../verify/extractor.js";
+import { labelJudgeEvals, resolveEvalLogPath } from "../verify/judge.js";
 import { defineAction } from "./define-action.js";
 
 export const ciInputSchema = z
@@ -79,6 +81,25 @@ async function loadRun(repoRoot: string, runId: string): Promise<RunState> {
 
 function isFailedRun(run: WorkflowRunInfo): boolean {
   return run.status === "completed" && FAILED_CONCLUSIONS.has(run.conclusion);
+}
+
+/**
+ * Final CI outcome for one head SHA. A completed failure wins; a pass needs every
+ * run on the head to be completed and successful. Pending or mixed conclusions
+ * are unknown (null) and never label the eval log.
+ */
+export function ciOutcomeForHead(
+  runs: readonly WorkflowRunInfo[],
+  headSha: string
+): "pass" | "fail" | null {
+  const runsForHead = runs.filter((run) => run.headSha === headSha);
+  if (runsForHead.length === 0 || runsForHead.some((run) => run.status !== "completed")) {
+    return null;
+  }
+  if (runsForHead.some((run) => FAILED_CONCLUSIONS.has(run.conclusion))) {
+    return "fail";
+  }
+  return runsForHead.every((run) => run.conclusion === "success") ? "pass" : null;
 }
 
 export const ciAction = defineAction({
@@ -163,6 +184,30 @@ export const ciAction = defineAction({
         });
         reruns.push({ databaseId: run.databaseId, status: "rerun" });
       }
+    }
+
+    // Tier 3 calibration: a final CI result labels the eval record for this run.
+    // Missing config/log, pending CI, and write failures never fail `ci`.
+    try {
+      const tier3 = config.verification.tier3;
+      const evalLogPath = tier3.evalLogPath;
+      const evalLogExists =
+        tier3.enabled ||
+        (await access(resolveEvalLogPath(repoRoot, evalLogPath)).then(
+          () => true,
+          () => false
+        ));
+      const outcome = evalLogExists ? ciOutcomeForHead(runsOnBranch, headSha) : null;
+      if (outcome) {
+        await labelJudgeEvals(repoRoot, evalLogPath, {
+          runId: input.runId,
+          commitSha: headSha,
+          field: "ciOutcome",
+          outcome,
+        });
+      }
+    } catch {
+      // Calibration labeling must never fail CI ingestion.
     }
 
     return {

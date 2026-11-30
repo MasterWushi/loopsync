@@ -29,6 +29,7 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync receipt [--sha <sha>] [--wave <n>]` | Show a past verification receipt as a Markdown table |
 | `loopsync preview` | Tier 2: start the preview server, capture ARIA snapshots, screenshots, console errors |
 | `loopsync judge-report` | Tier 3: compute judge calibration metrics and cutover readiness |
+| `loopsync judge-label --run-id <id> --outcome pass\|fail [--source human\|ci] [--sha <sha>]` | Tier 3: label eval records for calibration |
 | `loopsync baseline [--ref <base>]` | Record existing Tier 1 failures so `verify` subtracts them |
 | `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
 | `loopsync task list` / `add` / `set` / `retry` / `budget` | List, add, edit, retry, or budget a run's `tasks.json` |
@@ -225,6 +226,11 @@ All V2 sections in `loopsync.json` are optional and disabled by default:
 
 Tier 3 runs in `shadow` mode by default: it logs to `.loopsync/judge-eval.jsonl` and never blocks.
 It can never pass a failing Tier 1 check.
+
+`verify` appends each eval record with null calibration labels. `land` labels a successful land
+as `humanPrOutcome: pass` for the landed head; `ci` labels `ciOutcome` as `pass` or `fail` when
+CI is final for the branch head; `judge-label` writes explicit labels, including rejected runs
+that never land. `judge-report` reads `humanPrOutcome ?? ciOutcome` as the calibration label.
 
 ## Development
 
