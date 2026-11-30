@@ -68,6 +68,63 @@ describe("buildWorkerCommitSubject", () => {
   });
 });
 
+describe("buildWorkerCommitSubject format", () => {
+  const FORMAT = /^[a-z]+(\([^)]+\))?!?: \S/;
+  const check = (subject: string) => {
+    expect(subject.length).toBeLessThanOrEqual(MAX_SUBJECT_LENGTH);
+    expect(subject).toMatch(FORMAT);
+    expect(subject).not.toMatch(/\s$/);
+    expect(subject).not.toContain("\n");
+    return subject;
+  };
+
+  it("hard-cuts one long word in the subject field and keeps the prefix", () => {
+    const subject = check(
+      buildWorkerCommitSubject({ id: "T1", title: "x", subject: `fix: ${"z".repeat(120)}` })
+    );
+    expect(subject.startsWith("fix: z")).toBe(true);
+    expect(subject).toHaveLength(MAX_SUBJECT_LENGTH);
+  });
+
+  it("hard-cuts one long word in a prefixed title", () => {
+    const subject = check(
+      buildWorkerCommitSubject({ id: "T1", title: `docs(spec): ${"y".repeat(100)}` })
+    );
+    expect(subject.startsWith("docs(spec): y")).toBe(true);
+    expect(subject).toHaveLength(MAX_SUBJECT_LENGTH);
+  });
+
+  it("falls back to the task id for a whitespace-only title", () => {
+    expect(check(buildWorkerCommitSubject({ id: "T1", title: "  \n\t " }))).toBe("feat: task T1");
+    expect(check(buildWorkerCommitSubject({ id: "T2", title: "fix(land): " }))).toBe(
+      "fix(land): task T2"
+    );
+    expect(check(buildWorkerCommitSubject({ id: "T3", title: "x", subject: "docs:" }))).toBe(
+      "docs: task T3"
+    );
+  });
+
+  it("ignores a blank subject field", () => {
+    expect(
+      check(buildWorkerCommitSubject({ id: "T1", title: "Fix land", subject: " \n " }))
+    ).toBe("fix: Fix land");
+  });
+
+  it("strips newlines from the subject field", () => {
+    expect(
+      check(
+        buildWorkerCommitSubject({ id: "T1", title: "x", subject: "fix(verify):\nkill\r\ngroup\n" })
+      )
+    ).toBe("fix(verify): kill group");
+  });
+
+  it("adds a type to a subject field without one", () => {
+    expect(check(buildWorkerCommitSubject({ id: "T1", title: "x", subject: "tidy up" }))).toBe(
+      "feat: tidy up"
+    );
+  });
+});
+
 describe("buildWorkerCommitMessage", () => {
   it("puts the full title and trailers in the body", () => {
     const message = buildWorkerCommitMessage({

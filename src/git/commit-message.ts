@@ -16,8 +16,9 @@ const CONVENTIONAL_TYPES = [
   "revert",
 ] as const;
 
+/** Groups: 1 type, 2 "(scope)" or undefined, 3 "!" or undefined, 4 description (may be empty). */
 const CONVENTIONAL_PREFIX = new RegExp(
-  `^(?:${CONVENTIONAL_TYPES.join("|")})(?:\\([^()\\s]+\\))?!?: \\S`
+  `^(${CONVENTIONAL_TYPES.join("|")})(\\([^()\\s]+\\))?(!)?:(?: (.*))?$`
 );
 
 export interface WorkerCommitInput {
@@ -62,18 +63,39 @@ function inferType(title: string): string {
   return "feat";
 }
 
-/** Build the Conventional Commit subject (<= 72 chars, one line) for a task. */
+/** Smallest description room kept; a longer scope is dropped to keep it. */
+const MIN_DESCRIPTION_LENGTH = 8;
+
+/**
+ * Build the Conventional Commit subject for a task: always
+ * `<type>[(scope)][!]: <non-empty description>`, one line, at most 72 chars.
+ * Only the description is truncated; the type prefix is always kept.
+ */
 export function buildWorkerCommitSubject(task: WorkerCommitInput["task"]): string {
   const subject = oneLine(task.subject ?? "");
-  if (subject.length > 0) {
-    return truncateAtWord(subject, MAX_SUBJECT_LENGTH);
+  const text = subject.length > 0 ? subject : oneLine(task.title);
+  const match = CONVENTIONAL_PREFIX.exec(text);
+  let type: string;
+  let scope = "";
+  let bang = "";
+  let description: string;
+  if (match) {
+    type = match[1] ?? "feat";
+    scope = match[2] ?? "";
+    bang = match[3] ?? "";
+    description = (match[4] ?? "").trim();
+  } else {
+    type = inferType(text);
+    description = text;
   }
-  const title = oneLine(task.title);
-  if (CONVENTIONAL_PREFIX.test(title)) {
-    return truncateAtWord(title, MAX_SUBJECT_LENGTH);
+  if (description.length === 0) {
+    description = oneLine(`task ${task.id}`);
   }
-  const prefix = `${inferType(title)}: `;
-  return prefix + truncateAtWord(title, MAX_SUBJECT_LENGTH - prefix.length);
+  let prefix = `${type}${scope}${bang}: `;
+  if (MAX_SUBJECT_LENGTH - prefix.length < MIN_DESCRIPTION_LENGTH) {
+    prefix = `${type}${bang}: `;
+  }
+  return prefix + truncateAtWord(description, MAX_SUBJECT_LENGTH - prefix.length);
 }
 
 /** Subject plus body: the full task title and Loopsync-Run/Task/Attempt trailers. */
