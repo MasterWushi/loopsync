@@ -11,7 +11,8 @@ import {
   type DetectedProject,
   type Tier1Check,
 } from "../adapters/detector.js";
-import { currentBranchName, gitOutput } from "../git/drift.js";
+import { detectDefaultBranch } from "../git/default-branch.js";
+import { gitOutput } from "../git/drift.js";
 import { installBundledSkills } from "../harnesses/skills.js";
 import { writeFileAtomic } from "../state/store.js";
 
@@ -71,29 +72,6 @@ async function exists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** origin/HEAD wins, then the current branch, then `main`. Git stays optional. */
-async function detectDefaultBranch(repoRoot: string): Promise<string> {
-  try {
-    const remoteHead = (
-      await gitOutput(repoRoot, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-    ).trim();
-    if (remoteHead) {
-      return remoteHead.replace(/^origin\//, "");
-    }
-  } catch {
-    // No origin/HEAD; keep looking.
-  }
-  try {
-    const branch = await currentBranchName(repoRoot);
-    if (branch) {
-      return branch;
-    }
-  } catch {
-    // Not a git repo, or no current branch.
-  }
-  return "main";
 }
 
 /** Read workflow `run:` lines statically. Never executes them. */

@@ -202,12 +202,14 @@ describe("init action", () => {
       }
     });
 
-    async function addOrigin(): Promise<void> {
+    async function addOrigin({ setHead = true } = {}): Promise<void> {
       remote = await makeTempDir("loopsync-init-origin-");
       await git(remote, ["init", "-q", "--bare"]);
       await git(dir, ["remote", "add", "origin", remote]);
       await git(dir, ["push", "-q", "origin", "main"]);
-      await git(dir, ["remote", "set-head", "origin", "main"]);
+      if (setHead) {
+        await git(dir, ["remote", "set-head", "origin", "main"]);
+      }
     }
 
     async function committedPaths(): Promise<string[]> {
@@ -308,6 +310,39 @@ describe("init action", () => {
         "Protected path modified: INVARIANTS.md",
       ]);
       expect(result.passed).toBe(false);
+    });
+
+    it("records main, not the feature branch, when origin/HEAD is unset", async () => {
+      await seedRepo();
+      await addOrigin({ setHead: false });
+      await expect(
+        git(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+      ).rejects.toThrow();
+      await git(dir, ["checkout", "-q", "-b", "test/loopsync-init"]);
+
+      const result = await initAction.handler({ ready: true }, { repoRoot: dir });
+
+      const config = JSON.parse(await readFile(join(dir, "loopsync.json"), "utf8"));
+      expect(config.project.defaultBranch).toBe("main");
+      const originMain = (await git(dir, ["rev-parse", "origin/main"])).trim();
+      expect(result.probe?.git.defaultBranch).toBe("main");
+      expect(result.verify?.drift.targetRef).toBe("origin/main");
+      expect(result.verify?.baseSha).toBe(originMain);
+      expect(result.verify?.guard?.changedFiles).toContain("loopsync.json");
+      expect(result.passed).toBe(true);
+    });
+
+    it("records local main for a local-only repo on a feature branch", async () => {
+      await seedRepo();
+      await git(dir, ["checkout", "-q", "-b", "test/loopsync-init"]);
+
+      const result = await initAction.handler({ ready: true }, { repoRoot: dir });
+
+      const config = JSON.parse(await readFile(join(dir, "loopsync.json"), "utf8"));
+      expect(config.project.defaultBranch).toBe("main");
+      expect(result.verify?.drift.targetRef).toBe("main");
+      expect(result.verify?.baseSha).toBe((await git(dir, ["rev-parse", "main"])).trim());
+      expect(result.passed).toBe(true);
     });
 
     it("--verify reports failure while keeping init results", async () => {

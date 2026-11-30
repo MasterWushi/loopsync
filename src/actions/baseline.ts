@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
+import { resolveDefaultBranch } from "../git/default-branch.js";
 import { gitOutput, refExists } from "../git/drift.js";
 import { setupWorktree } from "../git/worktree-setup.js";
 import { ensureLoopsyncGitignored } from "../git/worktree.js";
@@ -89,11 +90,12 @@ export const baselineAction = defineAction({
   inputSchema: baselineInputSchema,
   async handler(input, ctx): Promise<BaselineResult> {
     const repoRoot = ctx.repoRoot;
-    const config = (await loadLoopsyncConfig(repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
+    const loaded = await loadLoopsyncConfig(repoRoot);
+    const config = loaded ?? DEFAULT_LOOPSYNC_CONFIG;
     const { ref, sha } = await resolveBaseCommit(
       repoRoot,
       input.ref,
-      config.project.defaultBranch
+      await resolveDefaultBranch(repoRoot, loaded?.project.defaultBranch)
     );
 
     const shortSha = sha.slice(0, 7);

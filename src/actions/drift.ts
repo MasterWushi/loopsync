@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
-import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
+import { loadLoopsyncConfig } from "../adapters/detector.js";
+import { resolveDefaultBranch } from "../git/default-branch.js";
 import { checkDrift, currentHeadSha, refExists, type DriftReport } from "../git/drift.js";
 
 export const driftInputSchema = z
@@ -21,8 +22,9 @@ export const driftAction = defineAction({
     "Side-effect-free merge-tree drift check between the current HEAD and a target ref.",
   inputSchema: driftInputSchema,
   async handler(input, ctx): Promise<DriftActionResult> {
-    const config = (await loadLoopsyncConfig(ctx.repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
-    const branch = input.baseBranch ?? config.project.defaultBranch;
+    const config = await loadLoopsyncConfig(ctx.repoRoot);
+    const branch =
+      input.baseBranch ?? (await resolveDefaultBranch(ctx.repoRoot, config?.project.defaultBranch));
     const targetRef = input.target ?? (branch.startsWith("origin/") ? branch : `origin/${branch}`);
 
     if (!(await refExists(ctx.repoRoot, targetRef))) {

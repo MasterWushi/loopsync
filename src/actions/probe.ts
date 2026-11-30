@@ -8,6 +8,7 @@ import {
   type Tier1Check,
 } from "../adapters/detector.js";
 import { loadProjectAdapter } from "../adapters/plugin-loader.js";
+import { resolveDefaultBranch } from "../git/default-branch.js";
 import { currentBranchName, currentHeadSha, gitOutput } from "../git/drift.js";
 
 export const probeInputSchema = z.object({}).strict();
@@ -36,7 +37,11 @@ export interface ProbeResult {
   git: ProbeGitInfo;
 }
 
-async function readGitInfo(repoRoot: string, fallbackDefaultBranch: string): Promise<ProbeGitInfo> {
+async function readGitInfo(
+  repoRoot: string,
+  configuredDefaultBranch: string | null
+): Promise<ProbeGitInfo> {
+  const defaultBranch = await resolveDefaultBranch(repoRoot, configuredDefaultBranch);
   let toplevel: string | null = null;
   try {
     toplevel = (await gitOutput(repoRoot, ["rev-parse", "--show-toplevel"])).trim() || null;
@@ -45,25 +50,13 @@ async function readGitInfo(repoRoot: string, fallbackDefaultBranch: string): Pro
       isRepo: false,
       branch: null,
       headSha: null,
-      defaultBranch: fallbackDefaultBranch,
+      defaultBranch,
       toplevel: null,
     };
   }
 
   const branch = await currentBranchName(repoRoot).catch(() => "");
   const headSha = await currentHeadSha(repoRoot).catch(() => "");
-  let defaultBranch = fallbackDefaultBranch;
-  try {
-    const remoteHead = (
-      await gitOutput(repoRoot, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-    ).trim();
-    if (remoteHead) {
-      defaultBranch = remoteHead.replace(/^origin\//, "");
-    }
-  } catch {
-    // No origin/HEAD; keep the config/default fallback.
-  }
-
   return {
     isRepo: true,
     branch: branch || null,
@@ -80,8 +73,9 @@ export const probeAction = defineAction({
   inputSchema: probeInputSchema,
   async handler(_input, ctx): Promise<ProbeResult> {
     const configFile = await findLoopsyncConfig(ctx.repoRoot);
-    const config = (await loadLoopsyncConfig(ctx.repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
-    const git = await readGitInfo(ctx.repoRoot, config.project.defaultBranch);
+    const loaded = await loadLoopsyncConfig(ctx.repoRoot);
+    const config = loaded ?? DEFAULT_LOOPSYNC_CONFIG;
+    const git = await readGitInfo(ctx.repoRoot, loaded?.project.defaultBranch ?? null);
 
     if (config.project.adapter) {
       const adapter = await loadProjectAdapter(ctx.repoRoot, config.project.adapter);

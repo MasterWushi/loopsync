@@ -8,6 +8,7 @@ import {
   loadProjectAdapter,
   runProjectAdapter,
 } from "../adapters/plugin-loader.js";
+import { resolveDefaultBranch } from "../git/default-branch.js";
 import { checkDrift, currentHeadSha, gitOutput, refExists } from "../git/drift.js";
 import { assertInsideWorktree } from "../git/worktree.js";
 import { checkDiffGuard, redactSecrets, type DiffGuardResult } from "../guards/circuit-breaker.js";
@@ -105,13 +106,16 @@ export async function runVerify(
     await assertInsideWorktree(cwd, state.worktreePath);
   }
 
-  const config =
+  const loadedConfig =
     (await loadLoopsyncConfig(cwd)) ??
-    (cwd !== repoRoot ? await loadLoopsyncConfig(repoRoot) : null) ??
-    DEFAULT_LOOPSYNC_CONFIG;
+    (cwd !== repoRoot ? await loadLoopsyncConfig(repoRoot) : null);
+  const config = loadedConfig ?? DEFAULT_LOOPSYNC_CONFIG;
   const detected = await detectProject(cwd);
   const sha = await currentHeadSha(cwd);
-  const baseBranch = input.baseBranch ?? state?.baseBranch ?? config.project.defaultBranch;
+  const baseBranch =
+    input.baseBranch ??
+    state?.baseBranch ??
+    (await resolveDefaultBranch(cwd, loadedConfig?.project.defaultBranch));
   const localBaseRef = baseBranch.startsWith("origin/")
     ? baseBranch.slice("origin/".length)
     : baseBranch;
