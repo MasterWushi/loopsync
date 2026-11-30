@@ -6,6 +6,7 @@ import { startAction } from "./start.js";
 import { waveAction } from "./wave.js";
 import { verifyAction } from "./verify.js";
 import { receiptAction } from "./receipt.js";
+import { judgeReportAction } from "./judge-report.js";
 import { previewAction } from "./preview.js";
 import { baselineAction } from "./baseline.js";
 import { driftAction } from "./drift.js";
@@ -34,6 +35,7 @@ export const actions: readonly RegistryAction[] = [
   asRegistryAction(waveAction),
   asRegistryAction(verifyAction),
   asRegistryAction(receiptAction),
+  asRegistryAction(judgeReportAction),
   asRegistryAction(previewAction),
   asRegistryAction(baselineAction),
   asRegistryAction(driftAction),

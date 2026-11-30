@@ -124,6 +124,24 @@ export const tier2ReceiptSchema = z.object({
   anomalies: z.array(tier2AnomalySchema).default([]),
 });
 
+export const tier3VerdictSchema = z.object({
+  criterionId: z.string().min(1),
+  verdict: z.enum(["pass", "fail", "uncertain"]),
+  confidence: z.number().min(0).max(1),
+  evidenceRefs: z.array(z.string()).default([]),
+  rationale: z.string().optional(),
+});
+
+export const tier3ReceiptSchema = z.object({
+  mode: z.enum(["shadow", "gated"]),
+  model: z.string().default(""),
+  overallVerdict: z.enum(["pass", "fail", "escalate", "skipped"]),
+  verdicts: z.array(tier3VerdictSchema).default([]),
+  latencyMs: z.number().nonnegative().default(0),
+  estimatedCostUsd: z.number().nonnegative().default(0),
+  reason: z.string().optional(),
+});
+
 export const receiptSchema = z.object({
   sha: z.string().min(1),
   runId: z.string().default(""),
@@ -134,6 +152,7 @@ export const receiptSchema = z.object({
   drift: driftReceiptSchema,
   tier1: z.array(tier1ReceiptEntrySchema).default([]),
   tier2: tier2ReceiptSchema.optional(),
+  tier3: tier3ReceiptSchema.optional(),
   guard: guardReceiptSchema.optional(),
   baseSha: z.string().optional(),
 });
@@ -147,6 +166,8 @@ export type VerificationReceipt = z.infer<typeof receiptSchema>;
 export type Tier2Anomaly = z.infer<typeof tier2AnomalySchema>;
 export type RuntimeArtifact = z.infer<typeof runtimeArtifactSchema>;
 export type Tier2Receipt = z.infer<typeof tier2ReceiptSchema>;
+export type Tier3Verdict = z.infer<typeof tier3VerdictSchema>;
+export type Tier3Receipt = z.infer<typeof tier3ReceiptSchema>;
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
@@ -471,6 +492,33 @@ export function renderReceiptMarkdown(receipt: VerificationReceipt): string {
         lines.push(
           `| ${markdownCell(anomaly.severity)} | ${markdownCell(anomaly.source)} | ` +
             `${markdownCell(anomaly.message)} |`
+        );
+      }
+    }
+  }
+
+  if (parsed.tier3) {
+    const tier3 = parsed.tier3;
+    lines.push(
+      "",
+      "### Tier 3 — evidence judge",
+      "",
+      `Mode: ${tier3.mode}`,
+      `Verdict: ${tier3.overallVerdict}${tier3.reason ? ` (${markdownCell(tier3.reason)})` : ""}`,
+      `Model: ${markdownCell(tier3.model || "—")}`,
+      `Latency: ${Math.round(tier3.latencyMs)}ms, estimated cost: $${tier3.estimatedCostUsd}`
+    );
+    if (tier3.verdicts.length > 0) {
+      lines.push(
+        "",
+        "| Criterion | Verdict | Confidence | Evidence | Rationale |",
+        "| :--- | :--- | ---: | :--- | :--- |"
+      );
+      for (const verdict of tier3.verdicts) {
+        lines.push(
+          `| ${markdownCell(verdict.criterionId)} | ${markdownCell(verdict.verdict)} | ` +
+            `${verdict.confidence} | ${markdownCell(verdict.evidenceRefs.join(", ") || "—")} | ` +
+            `${markdownCell(verdict.rationale ?? "—")} |`
         );
       }
     }

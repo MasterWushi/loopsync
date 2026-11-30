@@ -41,6 +41,26 @@ export const tier2ConfigSchema = z.object({
 
 export type Tier2Config = z.infer<typeof tier2ConfigSchema>;
 
+export const DEFAULT_JUDGE_API_KEY_ENV = "LOOPSYNC_JUDGE_API_KEY";
+export const DEFAULT_JUDGE_EVAL_LOG_PATH = ".loopsync/judge-eval.jsonl";
+
+export const tier3ConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  mode: z.enum(["shadow", "gated"]).default("shadow"),
+  /** OpenAI-compatible endpoint base, for example https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1 */
+  baseUrl: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),
+  apiKeyEnv: z.string().min(1).default(DEFAULT_JUDGE_API_KEY_ENV),
+  minConfidence: z.number().min(0).max(1).default(0.85),
+  /** Cross-family model used only when the primary verdict is uncertain or below minConfidence. */
+  fallbackModel: z.string().min(1).optional(),
+  timeoutMs: z.number().int().positive().default(10000),
+  evalLogPath: z.string().min(1).default(DEFAULT_JUDGE_EVAL_LOG_PATH),
+  costPerCallUsd: z.number().nonnegative().default(0),
+});
+
+export type Tier3Config = z.infer<typeof tier3ConfigSchema>;
+
 export const DEFAULT_PROTECTED_PATHS = [
   ".github/workflows/**",
   "infra/terraform/**",
@@ -86,6 +106,7 @@ export const loopsyncConfigSchema = z.object({
     .object({
       tier1: z.array(tier1CheckSchema).default([]),
       tier2: tier2ConfigSchema.default({}),
+      tier3: tier3ConfigSchema.default({}),
     })
     .default({}),
   worktree: z

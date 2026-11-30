@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { defineAction, type ActionContext } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
@@ -10,6 +12,16 @@ import { checkDrift, currentHeadSha, gitOutput, refExists } from "../git/drift.j
 import { assertInsideWorktree } from "../git/worktree.js";
 import { checkDiffGuard, redactSecrets, type DiffGuardResult } from "../guards/circuit-breaker.js";
 import { applyBaselineToResults, readBaselineFile, resolveBaselinePath } from "../verify/baseline.js";
+import {
+  appendJudgeEval,
+  buildEvidenceBundle,
+  combineWithTier1,
+  minimumConfidence,
+  OpenAICompatibleJudge,
+  parseAcceptanceCriteria,
+  type AcceptanceCriterion,
+  type JudgeResult,
+} from "../verify/judge.js";
 import { runTier2, redactUrl } from "../verify/tier2.js";
 import { runTier1Check, type CommandResult } from "../verify/tier1.js";
 import {
@@ -44,6 +56,7 @@ export interface VerifyResult {
   drift: VerificationReceipt["drift"];
   guard: DiffGuardResult | null;
   tier1: VerificationReceipt["tier1"];
+  tier3?: VerificationReceipt["tier3"];
   receiptPath: string;
 }
 
@@ -203,11 +216,114 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
     }
   }
 
+  let tier3: VerificationReceipt["tier3"];
+  let judgeResult: JudgeResult | null = null;
+  const tier3Config = config.verification.tier3;
+  if (tier3Config.enabled) {
+    const startedAt = Date.now();
+    const specPath = join(runDirectory(repoRoot, effectiveRunId), "SPEC.md");
+    try {
+      let specMarkdown: string | null = null;
+      try {
+        specMarkdown = await readFile(specPath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
+      }
+      const criteria: AcceptanceCriterion[] = specMarkdown
+        ? parseAcceptanceCriteria(specMarkdown)
+        : [];
+      if (!specMarkdown) {
+        judgeResult = {
+          overallVerdict: "skipped",
+          mode: tier3Config.mode,
+          model: tier3Config.model ?? "",
+          verdicts: [],
+          latencyMs: 0,
+          estimatedCostUsd: 0,
+          reason: `No SPEC.md at ${specPath}`,
+        };
+      } else if (criteria.length === 0) {
+        judgeResult = {
+          overallVerdict: "skipped",
+          mode: tier3Config.mode,
+          model: tier3Config.model ?? "",
+          verdicts: [],
+          latencyMs: 0,
+          estimatedCostUsd: 0,
+          reason: `No acceptance criteria found in ${specPath}`,
+        };
+      } else {
+        const bundle = await buildEvidenceBundle({
+          repoRoot,
+          runId: effectiveRunId,
+          commitSha: sha,
+          baseRef: baseSha,
+          criteria,
+          tier1Results: tier1,
+          ...(tier2 ? { tier2 } : {}),
+        });
+        judgeResult = await new OpenAICompatibleJudge({ config: tier3Config }).judge(bundle);
+      }
+    } catch (error) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error));
+      judgeResult = {
+        overallVerdict: "skipped",
+        mode: tier3Config.mode,
+        model: tier3Config.model ?? "",
+        verdicts: [],
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        estimatedCostUsd: 0,
+        reason: `Tier 3 judge error: ${message}`,
+      };
+    }
+
+    const gateReason =
+      tier3Config.mode === "gated" && judgeResult.overallVerdict !== "pass"
+        ? `Gated Tier 3 verdict is ${judgeResult.overallVerdict}` +
+          (judgeResult.reason ? `: ${judgeResult.reason}` : "")
+        : judgeResult.reason;
+    tier3 = {
+      mode: judgeResult.mode,
+      model: judgeResult.model,
+      overallVerdict: judgeResult.overallVerdict,
+      verdicts: judgeResult.verdicts,
+      latencyMs: judgeResult.latencyMs,
+      estimatedCostUsd: judgeResult.estimatedCostUsd,
+      ...(gateReason ? { reason: gateReason } : {}),
+    };
+
+    try {
+      await appendJudgeEval(repoRoot, tier3Config.evalLogPath, {
+        timestamp: new Date().toISOString(),
+        runId: effectiveRunId,
+        commitSha: sha,
+        mode: judgeResult.mode,
+        model: judgeResult.model,
+        judgeVerdict: judgeResult.overallVerdict,
+        confidence: minimumConfidence(judgeResult.verdicts),
+        latencyMs: judgeResult.latencyMs,
+        estimatedCostUsd: judgeResult.estimatedCostUsd,
+        tier1Outcome: requiredOk ? "pass" : "fail",
+        ciOutcome: null,
+        humanPrOutcome: null,
+      });
+    } catch {
+      // Calibration logging must never fail verification.
+    }
+  }
+
+  const tier3GateOk =
+    !tier3Config.enabled ||
+    tier3Config.mode === "shadow" ||
+    (judgeResult !== null && combineWithTier1(requiredOk, judgeResult));
   const passed =
     requiredOk &&
     drift.status !== "conflicted" &&
     (guard?.ok ?? true) &&
-    tier2?.status !== "failed";
+    tier2?.status !== "failed" &&
+    tier3GateOk;
   const createdAt = new Date().toISOString();
 
   if (runId) {
@@ -224,6 +340,7 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
     drift,
     tier1,
     ...(tier2 ? { tier2 } : {}),
+    ...(tier3 ? { tier3 } : {}),
     ...(guard ? { guard } : {}),
     ...(baseSha ? { baseSha } : {}),
   };
@@ -245,6 +362,7 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
     drift,
     guard,
     tier1,
+    ...(tier3 ? { tier3 } : {}),
     receiptPath: writtenReceiptPath,
   };
 }
