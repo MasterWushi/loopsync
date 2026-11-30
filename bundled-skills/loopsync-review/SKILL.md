@@ -12,7 +12,8 @@ Review evidence, not intentions. Do not edit, commit, or push.
 - `SPEC.md` and `tasks.json` under `.loopsync/runs/<run-id>/`
 - `AGENTS.md`, `INVARIANTS.md`, and `loopsync.json`
 - The diff: `git diff <base-sha>...HEAD`
-- Receipts: `loopsync receipt --run-id <run-id> --json`
+- Receipts: `loopsync receipt --run-id <run-id> --all --json` (every matching
+  receipt, newest first in `receipts`)
 
 ## Procedure
 

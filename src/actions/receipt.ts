@@ -17,14 +17,21 @@ export const receiptInputSchema = z
     runId: z.string().min(1).optional(),
     sha: z.string().min(1).optional(),
     wave: z.number().int().nonnegative().optional(),
+    /** Return every matching receipt (newest first) in `receipts`, not just the newest. */
+    all: z.boolean().default(false),
   })
   .strict();
 
-export interface ReceiptResult {
+export interface ReceiptEntry {
   runId: string;
   receiptPath: string;
   receipt: VerificationReceipt;
   markdown: string;
+}
+
+export interface ReceiptResult extends ReceiptEntry {
+  /** Every matching receipt, newest first. Present only when `all` is true. */
+  receipts?: ReceiptEntry[];
 }
 
 interface ReceiptCandidate {
@@ -86,10 +93,20 @@ function receiptTime(candidate: ReceiptCandidate): number {
   return Number.isFinite(created) ? created : candidate.mtimeMs;
 }
 
+function toEntry(candidate: ReceiptCandidate): ReceiptEntry {
+  return {
+    runId: candidate.runId,
+    receiptPath: candidate.path,
+    receipt: candidate.receipt,
+    markdown: renderReceiptMarkdown(candidate.receipt),
+  };
+}
+
 export const receiptAction = defineAction({
   name: "receipt",
   description:
-    "Load a verification receipt by run, commit sha prefix, or wave, and render it as Markdown.",
+    "Load a verification receipt by run, commit sha prefix, or wave, and render it as Markdown. " +
+    "With all true, return every matching receipt newest first.",
   inputSchema: receiptInputSchema,
   async handler(input, ctx): Promise<ReceiptResult> {
     const candidates = await collectReceipts(ctx.repoRoot, input.runId);
@@ -116,10 +133,8 @@ export const receiptAction = defineAction({
       );
     }
     return {
-      runId: best.runId,
-      receiptPath: best.path,
-      receipt: best.receipt,
-      markdown: renderReceiptMarkdown(best.receipt),
+      ...toEntry(best),
+      ...(input.all ? { receipts: matched.map(toEntry) } : {}),
     };
   },
 });

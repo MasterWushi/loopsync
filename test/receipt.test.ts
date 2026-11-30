@@ -57,6 +57,33 @@ describe("receipt action", () => {
     expect(result.markdown).toContain("cccc3333");
   });
 
+  it("returns every matching receipt newest first when all is true", async () => {
+    const result = await receiptAction.handler({ all: true }, { repoRoot: dir });
+
+    expect(result.receipt.sha).toBe("cccc3333");
+    expect(result.receipts?.map((entry) => entry.receipt.sha)).toEqual([
+      "cccc3333",
+      "bbbb2222",
+      "aaaa1111",
+    ]);
+    expect(result.receipts?.[0]?.markdown).toContain("cccc3333");
+
+    const runFiltered = await receiptAction.handler(
+      { runId: "run-b", all: true },
+      { repoRoot: dir }
+    );
+    expect(runFiltered.receipts?.map((entry) => entry.receipt.sha)).toEqual([
+      "cccc3333",
+      "bbbb2222",
+    ]);
+  });
+
+  it("omits the receipts list unless all is requested", async () => {
+    const result = await receiptAction.handler({ runId: "run-b" }, { repoRoot: dir });
+
+    expect(result.receipts).toBeUndefined();
+  });
+
   it("selects a receipt by sha prefix inside one run", async () => {
     const result = await receiptAction.handler(
       { runId: "run-a", sha: "aaaa" },
