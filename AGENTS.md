@@ -144,6 +144,14 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   `src/telemetry/identity.ts`) become `hmac-sha256:<16 hex>` keyed with the per-repo salt
   `.loopsync/telemetry/identity-salt` (32 random bytes, mode 0600, created once). The forwarded
   export body is always hashed; `otel.jsonl` keeps raw values only with `telemetry.content: true`.
+- Machine-wide repo registry (`src/telemetry/registry.ts`): `<loopsync home>/repos.json`
+  (`$LOOPSYNC_HOME` or `~/.local/share/loopsync`), `{schema: 1, repos: [{root, firstSeen,
+  lastSeen}]}`, written atomically with mode 0600. `invokeAction` (every action, including
+  `init`) calls `registerRepo` after the handler: it adds the main checkout root once (a
+  `.loopsync/worktrees/` or linked worktree path resolves to the main root), then updates only
+  `lastSeen`. Repos with `telemetry.enabled: false` are skipped. It never throws; a corrupt file
+  is replaced with a fresh registry. Tests get a temp `LOOPSYNC_HOME` from
+  `test/setup/loopsync-home.ts`.
 - An open MCP server keeps the old loopsync version after `update` until its session restarts.
 - `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
   `.claude/skills/`; commit them so worktree workers can load them.

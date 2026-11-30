@@ -1,6 +1,7 @@
 import { z, ZodTypeAny } from "zod";
 import { loadLoopsyncConfig } from "../adapters/detector.js";
 import { createTelemetryContext, emitEvent, type TelemetryContext } from "../telemetry/index.js";
+import { registerRepo } from "../telemetry/registry.js";
 
 export interface ActionContext {
   repoRoot: string;
@@ -86,6 +87,11 @@ export async function invokeAction<TInput extends ZodTypeAny, TOutput>(
       } catch {
         // Telemetry never throws into the caller.
       }
+    }
+    try {
+      await registerRepo(ctx.repoRoot);
+    } catch {
+      // The repo registry never throws into the caller.
     }
   }
 }

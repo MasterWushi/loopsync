@@ -211,6 +211,8 @@ Other files in the same directory:
 
 **Snapshot.** Before `clean` removes a run directory, and when `land` succeeds, `snapshotRunForTelemetry` (`src/actions/clean.ts`) copies `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/` to `.loopsync/telemetry/<runId>/snapshot/`. Missing entries are skipped. It does nothing when `telemetry.enabled` is `false`.
 
+**Repo registry.** `src/telemetry/registry.ts` keeps a machine-wide list of repos that use loopsync in `repos.json` in the loopsync home (`updateHome()`: `$LOOPSYNC_HOME` or `~/.local/share/loopsync`). Shape: `{ "schema": 1, "repos": [{ "root", "firstSeen", "lastSeen" }] }` (absolute main checkout root, ISO timestamps). `invokeAction` calls `registerRepo(ctx.repoRoot)` after every action (with or without a `runId`, `init` included). A repo is added once; later calls update only `lastSeen`. A path in `<root>/.loopsync/worktrees/<id>` or a linked git worktree resolves to the main checkout root. Repos with `telemetry.enabled: false` are not added. The file is written atomically (temp file + rename) with mode 0600. A registry failure never throws and never changes the action result; a corrupt or invalid file is replaced with a fresh registry, not merged. `readRegistry(env)` reads it.
+
 **Common fields.** Every record starts with these fields. The context sets the optional fields when they are known; a record's own fields can override them, but never `schema`, `ts`, `runId`, or `kind`.
 
 | Field | Type | Notes |

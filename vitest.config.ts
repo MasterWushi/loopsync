@@ -14,7 +14,7 @@ function maxWorkers(): number {
 export default defineConfig({
   test: {
     exclude: [...configDefaults.exclude, ".claude/**", ".loopsync/**"],
-    setupFiles: ["./test/setup/orphan-watchdog.ts"],
+    setupFiles: ["./test/setup/orphan-watchdog.ts", "./test/setup/loopsync-home.ts"],
     maxWorkers: maxWorkers(),
   },
 });
