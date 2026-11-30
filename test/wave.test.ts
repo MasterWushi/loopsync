@@ -41,6 +41,7 @@ interface SetupOptions {
   tasks?: Array<Partial<Task> & { id: string; title: string }>;
   tier1?: Tier1Check[];
   staggerMs?: number;
+  guards?: Record<string, unknown>;
 }
 
 async function setupRun(root: string, options: SetupOptions = {}): Promise<Fixture> {
@@ -60,6 +61,9 @@ async function setupRun(root: string, options: SetupOptions = {}): Promise<Fixtu
   };
   if (options.staggerMs !== undefined) {
     config.wave = { fanoutStaggerMs: options.staggerMs };
+  }
+  if (options.guards !== undefined) {
+    config.guards = options.guards;
   }
   await writeFixture(repo, "loopsync.json", JSON.stringify(config));
   await git(repo, ["add", "-A"]);
@@ -415,6 +419,21 @@ describe("wave action", () => {
     expect(result.warnings).toHaveLength(1);
     expect(result.warnings[0]).toContain("package-lock.json");
     expect(result.warnings[0]).toContain("shared linked dependency directory may be stale");
+  });
+
+  it("includes the candidate verify diff-limit warning in its warnings", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "Near limit" }],
+      guards: { maxDiffLines: 1 },
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const result = await runWave(fixture.repo, NO_WAIT);
+
+    expect(result.passed).toBe(true);
+    const warning = result.warnings.find((entry) => entry.includes("near the size limit"));
+    expect(warning).toBeDefined();
+    expect(warning).toContain("1 of max 1 lines");
   });
 
   it("--dry-run prints the plan and changes nothing", async () => {

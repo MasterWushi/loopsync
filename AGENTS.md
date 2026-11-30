@@ -90,6 +90,22 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   `state.json` `baseBranch` (current branch, else `project.defaultBranch`) and the SHA in `baseRef`;
   it fails when no branch contains it. `land` and `clean` resolve an old SHA `baseBranch` the same
   way (`src/git/base-branch.ts`).
+- Tier 1 retries: a failed, not timed-out check reruns up to `verification.tier1Retries` times
+  (integer 0-3, default 1; per-check `retries` overrides it) and passes if a rerun passes. The
+  result and the `verify.check` event have `attempts` (`exitCode`, `passed`, `durationMs`,
+  `failureHash` per run) and `flaky: true` when a failed run was followed by a pass. Checks run with
+  `NO_COLOR=1` and `FORCE_COLOR=0` unless `check.env` overrides them; ANSI escapes are stripped
+  from captured output before redaction, logs, truncation, excerpts, and failure hashes.
+- Diff-size warning: `verify` adds a `warnings` entry (current and max values) when the run diff
+  reaches `guards.diffWarnRatio` (default 0.8) of `maxDiffLines` or `maxDiffFiles`; `wave` copies it
+  into its own `warnings`. The over-limit error names the base SHA, says the limit counts the whole
+  run, and says to land the verified work and start a new run, or raise the limit in `loopsync.json`.
+- Saved worker refs: before `wave` deletes a worker branch it keeps the commits at
+  `refs/loopsync/<runId>/<taskId>/a<attempt>`. When good worker commits are lost to a candidate
+  reset, the task gets `savedRef` in `tasks.json`, and its next attempt cherry-picks them before
+  the worker starts (the prompt says so; on conflict the worker starts clean and the prompt names
+  the ref). Commits rejected for protected paths are kept but never reused. `clean` and `land`
+  delete `refs/loopsync/<runId>/*`.
 - `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
 - `.loopsync/telemetry/<run-id>/` — local telemetry (`src/telemetry/`). `events.jsonl` (loopsync

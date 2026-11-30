@@ -1541,6 +1541,12 @@ export async function executeWave(
         sha: verifyResult.sha,
         receiptPath: verifyResult.receiptPath,
       };
+      // Surface candidate verify warnings (for example the run diff near guards.maxDiffLines).
+      for (const warning of verifyResult.warnings ?? []) {
+        if (!warnings.includes(warning)) {
+          warnings.push(warning);
+        }
+      }
 
       if (verifyResult.passed) {
         const commitById = new Map(
