@@ -69,6 +69,8 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   CLI-only or MCP-only command.
 - Tests that touch git create temporary repos under the OS temp dir. They never touch this repo.
 - Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`).
+- `test/setup/orphan-watchdog.ts` (vitest `setupFiles`) SIGKILLs a forks test worker when its
+  parent dies: upstream vitest #11241 makes orphaned workers loop on "Channel closed" until OOM.
 
 ## Runtime state in consumer repos
 
