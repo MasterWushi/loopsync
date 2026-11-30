@@ -382,14 +382,18 @@ export const initAction = defineAction({
       return result;
     }
 
+    const writtenPaths = files
+      .filter((file) => file.status !== "skipped")
+      .map((file) => file.path);
     if (wantCommit) {
-      const paths = files.filter((file) => file.status !== "skipped").map((file) => file.path);
-      result.commit = await commitInitFiles(ctx.repoRoot, paths);
+      result.commit = await commitInitFiles(ctx.repoRoot, writtenPaths);
     }
     if (wantVerify) {
       const stepCtx: ActionContext = { repoRoot: ctx.repoRoot, signal: ctx.signal };
       result.probe = await probeAction.handler({}, stepCtx);
-      result.verify = await runVerify({}, stepCtx);
+      // The bootstrap commit adds loopsync.json, a protected path. Exempt only the exact
+      // files this run wrote; any other protected change still fails the guard.
+      result.verify = await runVerify({}, stepCtx, { exemptProtectedPaths: writtenPaths });
       result.passed = result.verify.passed;
     }
     result.markdown = renderInitSummary(result);

@@ -193,6 +193,23 @@ describe("init action", () => {
       await gitCommit(dir, "base");
     }
 
+    /** The guard diffs origin/main..HEAD, so the unpushed init commit is in scope. */
+    let remote: string | null = null;
+    afterEach(async () => {
+      if (remote) {
+        await removeTempDir(remote);
+        remote = null;
+      }
+    });
+
+    async function addOrigin(): Promise<void> {
+      remote = await makeTempDir("loopsync-init-origin-");
+      await git(remote, ["init", "-q", "--bare"]);
+      await git(dir, ["remote", "add", "origin", remote]);
+      await git(dir, ["push", "-q", "origin", "main"]);
+      await git(dir, ["remote", "set-head", "origin", "main"]);
+    }
+
     async function committedPaths(): Promise<string[]> {
       return (await git(dir, ["show", "--name-only", "--format=", "HEAD"]))
         .split("\n")
@@ -262,6 +279,35 @@ describe("init action", () => {
       expect(result.passed).toBe(true);
       expect(result.markdown).toContain("Probe: ecosystem custom; checks: test");
       expect(result.markdown).toContain("Verify: PASS");
+    });
+
+    it("--ready passes the protected-path guard for files init wrote", async () => {
+      await seedRepo();
+      await addOrigin();
+
+      const result = await initAction.handler({ ready: true }, { repoRoot: dir });
+
+      expect(result.commit?.paths).toContain("loopsync.json");
+      expect(result.verify?.guard?.protectedMatches).toContain("loopsync.json");
+      expect(result.verify?.guard?.ok).toBe(true);
+      expect(result.verify?.guard?.violations).toEqual([]);
+      expect(result.verify?.passed).toBe(true);
+      expect(result.passed).toBe(true);
+    });
+
+    it("--ready still fails on protected changes init did not write", async () => {
+      await seedRepo();
+      await addOrigin();
+      await writeFixture(dir, "INVARIANTS.md", "# changed by hand\n");
+      await git(dir, ["add", "INVARIANTS.md"]);
+      await gitCommit(dir, "touch invariants");
+
+      const result = await initAction.handler({ ready: true }, { repoRoot: dir });
+
+      expect(result.verify?.guard?.violations).toEqual([
+        "Protected path modified: INVARIANTS.md",
+      ]);
+      expect(result.passed).toBe(false);
     });
 
     it("--verify reports failure while keeping init results", async () => {

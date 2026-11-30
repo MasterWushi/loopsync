@@ -64,11 +64,23 @@ const AD_HOC_RUN_ID = "adhoc";
 
 export type VerifyInput = z.infer<typeof verifyInputSchema>;
 
+export interface RunVerifyOptions {
+  /**
+   * Exact paths exempt from the protected-path guard. Internal only (never in the
+   * input schema): `init` uses it for the files it wrote in the same run.
+   */
+  exemptProtectedPaths?: readonly string[];
+}
+
 /**
  * Core verification routine, shared by the `verify` action and the `wave` action.
  * Writes a receipt, updates run state when a run id is present, and refreshes EXECUTION.md.
  */
-export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise<VerifyResult> {
+export async function runVerify(
+  input: VerifyInput,
+  ctx: ActionContext,
+  options: RunVerifyOptions = {}
+): Promise<VerifyResult> {
   const runId = input.runId ?? ctx.runId;
   const effectiveRunId = runId ?? AD_HOC_RUN_ID;
   const repoRoot = ctx.repoRoot;
@@ -153,6 +165,7 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
       protectedPaths: config.guards.protectedPaths,
       maxDiffFiles: config.guards.maxDiffFiles,
       maxDiffLines: config.guards.maxDiffLines,
+      exemptPaths: options.exemptProtectedPaths,
     });
   }
 
@@ -373,5 +386,5 @@ export const verifyAction = defineAction({
   description:
     "Run Tier 1 checks, drift and protected-path guards, then write a receipt bound to HEAD.",
   inputSchema: verifyInputSchema,
-  handler: runVerify,
+  handler: (input, ctx) => runVerify(input, ctx),
 });

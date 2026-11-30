@@ -86,6 +86,8 @@ export interface DiffGuardOptions {
   maxDiffFiles?: number;
   maxDiffLines?: number;
   allowProtected?: boolean;
+  /** Exact repo-relative paths that may match a protected glob without a violation. */
+  exemptPaths?: readonly string[];
 }
 
 export interface DiffGuardResult {
@@ -149,8 +151,10 @@ export async function checkDiffGuard(
   const protectedMatches = stats.files.filter((file) => matchesGlob(file, protectedPaths));
   const violations: string[] = [];
 
-  if (!options.allowProtected && protectedMatches.length > 0) {
-    for (const file of protectedMatches) {
+  const exempt = new Set(options.exemptPaths ?? []);
+  const blockedMatches = protectedMatches.filter((file) => !exempt.has(file));
+  if (!options.allowProtected && blockedMatches.length > 0) {
+    for (const file of blockedMatches) {
       violations.push(`Protected path modified: ${file}`);
     }
   }
