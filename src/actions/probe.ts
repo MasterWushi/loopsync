@@ -7,6 +7,7 @@ import {
   loadLoopsyncConfig,
   type Tier1Check,
 } from "../adapters/detector.js";
+import { loadProjectAdapter } from "../adapters/plugin-loader.js";
 import { currentBranchName, currentHeadSha, gitOutput } from "../git/drift.js";
 
 export const probeInputSchema = z.object({}).strict();
@@ -19,11 +20,18 @@ export interface ProbeGitInfo {
   toplevel: string | null;
 }
 
+export interface ProbeAdapterInfo {
+  name: string;
+  path: string;
+  score: number;
+}
+
 export interface ProbeResult {
   repoRoot: string;
   ecosystem: "node" | "python" | "rust" | "go" | "make" | "custom";
   packageManager?: string;
   checks: Tier1Check[];
+  adapter?: ProbeAdapterInfo;
   config: { present: boolean; path: string | null };
   git: ProbeGitInfo;
 }
@@ -73,8 +81,22 @@ export const probeAction = defineAction({
   async handler(_input, ctx): Promise<ProbeResult> {
     const configFile = await findLoopsyncConfig(ctx.repoRoot);
     const config = (await loadLoopsyncConfig(ctx.repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
-    const detected = await detectProject(ctx.repoRoot);
     const git = await readGitInfo(ctx.repoRoot, config.project.defaultBranch);
+
+    if (config.project.adapter) {
+      const adapter = await loadProjectAdapter(ctx.repoRoot, config.project.adapter);
+      const score = await adapter.detect(ctx.repoRoot);
+      return {
+        repoRoot: ctx.repoRoot,
+        ecosystem: "custom",
+        checks: [],
+        adapter: { name: adapter.name, path: config.project.adapter, score },
+        config: { present: configFile !== null, path: configFile?.path ?? null },
+        git,
+      };
+    }
+
+    const detected = await detectProject(ctx.repoRoot);
     return {
       repoRoot: ctx.repoRoot,
       ecosystem: detected.ecosystem,

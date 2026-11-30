@@ -82,6 +82,7 @@ export const tier1ReceiptEntrySchema = z.object({
   excerpt: z.string().default(""),
   fullLogPath: z.string().default(""),
   failureHash: z.string().optional(),
+  passedWithBaseline: z.boolean().default(false),
 });
 
 export const guardReceiptSchema = z.object({
@@ -395,9 +396,10 @@ export function renderReceiptMarkdown(receipt: VerificationReceipt): string {
     lines.push("| _none_ | — | — | — | — | — | — |");
   }
   for (const check of parsed.tier1) {
+    const outcome = check.passed ? "pass" : check.passedWithBaseline ? "pass (baseline)" : "fail";
     lines.push(
       `| ${markdownCell(check.id)} | \`${markdownCell(check.cmd)}\` | ${check.exitCode} | ` +
-        `${check.passed ? "pass" : "fail"} | ${Math.round(check.durationMs)}ms | ` +
+        `${outcome} | ${Math.round(check.durationMs)}ms | ` +
         `${markdownCell(check.failureHash ?? "—")} | \`${markdownCell(displayLogPath(check.fullLogPath))}\` |`
     );
   }

@@ -1,10 +1,16 @@
 import { z } from "zod";
 import { defineAction, type ActionContext } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
+import {
+  createAdapterContext,
+  loadProjectAdapter,
+  runProjectAdapter,
+} from "../adapters/plugin-loader.js";
 import { checkDrift, currentHeadSha, gitOutput, refExists } from "../git/drift.js";
 import { assertInsideWorktree } from "../git/worktree.js";
 import { checkDiffGuard, type DiffGuardResult } from "../guards/circuit-breaker.js";
-import { runTier1Check } from "../verify/tier1.js";
+import { applyBaselineToResults, readBaselineFile, resolveBaselinePath } from "../verify/baseline.js";
+import { runTier1Check, type CommandResult } from "../verify/tier1.js";
 import {
   logsDir,
   readRunState,
@@ -135,20 +141,42 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
   }
 
   const tier1: VerificationReceipt["tier1"] = [];
-  let requiredOk = true;
+  const requiredResults: CommandResult[] = [];
   const logDir = logsDir(repoRoot, effectiveRunId);
-  for (const check of detected.checks) {
-    const result = await runTier1Check(
-      check,
-      cwd,
-      logDir,
-      config.circuitBreakers.toolOutputMaxChars
-    );
-    tier1.push(result);
-    if (check.required && !result.passed) {
-      requiredOk = false;
+  if (config.project.adapter) {
+    // An adapter replaces config verification.tier1 for the whole run.
+    const adapter = await loadProjectAdapter(repoRoot, config.project.adapter);
+    const adapterContext = await createAdapterContext({
+      worktreePath: cwd,
+      baseSha,
+      headSha: sha,
+      artifactDir: logDir,
+    });
+    const results = await runProjectAdapter(adapter, adapterContext);
+    tier1.push(...results);
+    requiredResults.push(...results);
+  } else {
+    for (const check of detected.checks) {
+      const result = await runTier1Check(
+        check,
+        cwd,
+        logDir,
+        config.circuitBreakers.toolOutputMaxChars
+      );
+      tier1.push(result);
+      if (check.required) {
+        requiredResults.push(result);
+      }
     }
   }
+
+  const baseline = await readBaselineFile(
+    resolveBaselinePath(repoRoot, config.project.baselinePath)
+  );
+  await applyBaselineToResults(tier1, baseline, cwd);
+  const requiredOk = requiredResults.every(
+    (result) => result.passed || result.passedWithBaseline
+  );
 
   const passed = requiredOk && drift.status !== "conflicted" && (guard?.ok ?? true);
   const createdAt = new Date().toISOString();

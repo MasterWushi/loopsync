@@ -18,6 +18,19 @@ const KEY_ALIASES: Record<string, string> = {
   ref: "target",
 };
 
+/** `--ref` is `target` for drift and `ref` for baseline; follow the action schema. */
+function resolveAliases(
+  action: RegistryAction,
+  input: Record<string, unknown>
+): Record<string, unknown> {
+  const shape = (action.inputSchema as z.ZodObject<z.ZodRawShape>).shape ?? {};
+  if (input.target !== undefined && !("target" in shape) && "ref" in shape) {
+    const { target, ...rest } = input;
+    return { ...rest, ref: target };
+  }
+  return input;
+}
+
 function normalizeKey(raw: string): string {
   const camel = raw.replace(/-([a-zA-Z0-9])/g, (_match, char: string) => char.toUpperCase());
   return KEY_ALIASES[camel] ?? camel;
@@ -184,7 +197,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const validated = action.inputSchema.safeParse(parsed.input);
+  const validated = action.inputSchema.safeParse(resolveAliases(action, parsed.input));
   if (!validated.success) {
     console.error(`Invalid arguments for ${action.name}:`);
     for (const issue of validated.error.issues) {

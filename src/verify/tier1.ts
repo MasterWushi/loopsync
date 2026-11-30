@@ -15,6 +15,8 @@ export interface CommandResult {
   excerpt: string;
   fullLogPath: string;
   failureHash?: string;
+  /** Failed, but every failure signature was already failing in the baseline. */
+  passedWithBaseline: boolean;
 }
 
 export function truncateLoudly(raw: string, fullLogPath: string, maxChars = 4000) {
@@ -86,6 +88,7 @@ export async function runTier1Check(
         excerpt,
         fullLogPath,
         failureHash: passed ? undefined : hashFailure(raw, cwd),
+        passedWithBaseline: false,
       });
     });
   });

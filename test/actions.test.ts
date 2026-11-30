@@ -27,6 +27,7 @@ describe("actions", () => {
       "start",
       "wave",
       "verify",
+      "baseline",
       "drift",
       "pr",
     ]);
