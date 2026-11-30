@@ -2,8 +2,11 @@
 
 `loopsync` is an open-source, stack-agnostic, GitHub-native agent substrate:
 a CLI + MCP server + skill/spec engine. It generalizes the
-`SPEC.md` → `EXECUTION.md` → loop workflow so it works on any GitHub repo and any
-coding harness (Claude Code, Codex CLI, Pi, OpenCode).
+`SPEC.md` → `EXECUTION.md` → loop workflow so it works on any GitHub repo.
+
+Claude Code is the only supported harness. The Codex, Pi, and OpenCode harnesses are frozen:
+keep them working and tested, but build new features (sandbox, hooks, telemetry) for Claude Code
+only. Do not extend the frozen harnesses unless the user asks.
 
 ## Read next
 

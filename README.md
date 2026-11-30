@@ -2,8 +2,11 @@
 
 An open-source, stack-agnostic, GitHub-native agent substrate: CLI + MCP server + skill/spec engine.
 
-loopsync does not run models. It gives any coding harness (Claude Code, Codex CLI, Pi, OpenCode)
-repo isolation, closed-loop verification, durable on-disk state, and GitHub lifecycle automation.
+loopsync does not run models. It gives Claude Code repo isolation, closed-loop verification,
+durable on-disk state, and GitHub lifecycle automation.
+
+Claude Code is the only supported harness. The Codex CLI, Pi, and OpenCode harnesses are frozen:
+they still work and stay tested, but they are experimental and get no new features.
 
 Status: **Weekend MVP done; V1 built; V2 verification tiers (Tier 2 preview, Tier 3 shadow judge) built.** See [`docs/BUILD_SPEC.md`](docs/BUILD_SPEC.md) and [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md).
 
