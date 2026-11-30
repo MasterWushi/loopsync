@@ -160,8 +160,6 @@ export const loopsyncConfigSchema = z.object({
     .object({
       protectedPaths: z.array(z.string()).default([...DEFAULT_PROTECTED_PATHS]),
       lockfiles: z.array(z.string()).default([...DEFAULT_LOCKFILES]),
-      allowExternalPrCheckout: z.boolean().default(false),
-      allowWorkerPush: z.boolean().default(false),
       maxDiffFiles: z.number().int().positive().default(40),
       maxDiffLines: z.number().int().positive().default(2500),
     })

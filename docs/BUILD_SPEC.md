@@ -109,8 +109,6 @@ loopsync/
   "guards": {
     "protectedPaths": [".github/workflows/**", "infra/terraform/**", "**/migrations/**", "loopsync.json", "INVARIANTS.md"],
     "lockfiles": ["pnpm-lock.yaml", "package-lock.json", "Cargo.lock", "uv.lock"],
-    "allowExternalPrCheckout": false,
-    "allowWorkerPush": false,
     "maxDiffFiles": 40,
     "maxDiffLines": 2500
   },

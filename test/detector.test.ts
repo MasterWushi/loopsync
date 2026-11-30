@@ -220,6 +220,24 @@ describe("detectProject", () => {
     });
   });
 
+  it("ignores retired guard toggles in old configs", async () => {
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({
+        guards: {
+          allowExternalPrCheckout: true,
+          allowWorkerPush: true,
+          maxDiffFiles: 7,
+        },
+      })
+    );
+    const config = await loadLoopsyncConfig(dir);
+    expect(config?.guards.maxDiffFiles).toBe(7);
+    expect(config?.guards).not.toHaveProperty("allowExternalPrCheckout");
+    expect(config?.guards).not.toHaveProperty("allowWorkerPush");
+  });
+
   it("returns null when no config exists", async () => {
     expect(await loadLoopsyncConfig(dir)).toBeNull();
     expect(DEFAULT_LOOPSYNC_CONFIG.guards.maxDiffFiles).toBe(40);
