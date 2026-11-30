@@ -35,6 +35,7 @@ src/verify/       Tier 1 runner, loud truncation, failure hashing; tier2.ts (pre
 src/guards/       circuit breakers, protected-path diff guard, secret redactor
 src/harnesses/    Claude Code, Codex, Pi, OpenCode launchers; tool-pruner.ts, skills.ts
 src/state/        .loopsync/runs/<id>/ state, tasks.json, receipts, EXECUTION.md render
+src/telemetry/    .loopsync/telemetry/<id>/ JSONL writer, paths, emitEvent/emitOutcome
 test/             vitest unit + integration tests
 ```
 
@@ -74,6 +75,15 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   `artifacts/tier2/`.
 - `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
+- `.loopsync/telemetry/<run-id>/` — local telemetry (`src/telemetry/`). `events.jsonl` (loopsync
+  actions: `action.call`, `wave.*`, `attempt.*`, `verify.check`, `guard.trip`, `redaction`, `retry`,
+  `circuit.abort`, `judge.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`) and
+  `outcomes.jsonl` (labels: `review`, `land`, `ci`, `judge_label`). Every record has `schema: 1`,
+  `ts`, `runId`, `kind`, and `taskId`, `attempt`, `wave`, `gitSha` when known. `snapshot/` holds
+  copies of `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/`, taken by `land` and
+  before `clean` removes the run directory. `clean` never deletes this directory. Defaults:
+  metadata on, content off, every string redacted, nothing leaves the machine. Details:
+  `docs/BUILD_SPEC.md` "Telemetry".
 - `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
   `.claude/skills/`; commit them so worktree workers can load them.
 - `.loopsync/` is always gitignored.

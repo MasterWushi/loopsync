@@ -95,6 +95,7 @@ loopsync/
   * `.loopsync/runs/<run-id>/receipts/<sha>.json` — Verification receipt binding commit SHA to drift status, Tier 1 exit codes, and log paths.
   * `.loopsync/runs/<run-id>/logs/` — Full raw disk spillover logs.
   * `.loopsync/worktrees/<run-id>/` — Isolated git worktrees.
+  * `.loopsync/telemetry/<run-id>/` — Local telemetry streams and run-state snapshot. `clean` never deletes it. See [Telemetry](#telemetry).
 
 ### Declarative `loopsync.json` Schema
 ```json
@@ -127,9 +128,92 @@ loopsync/
     "maxRunWallClockSec": 3600,
     "maxRunUsd": 15.0,
     "toolOutputMaxChars": 4000
+  },
+  "harness": {
+    "model": "claude-sonnet-5-5"
+  },
+  "telemetry": {
+    "enabled": true,
+    "content": false,
+    "export": { "endpoint": "https://collector.example.com", "headers": { "Authorization": "Bearer ..." } }
   }
 }
 ```
+
+Config keys added for telemetry (schema in `src/adapters/detector.ts`):
+
+| Key | Type | Default | Meaning |
+| :--- | :--- | :--- | :--- |
+| `harness.model` | non-empty string | unset | `wave` passes it to every worker. The Claude Code argv gets `--model <value>`. When unset, the argv has no `--model` and the harness default model is used. |
+| `telemetry.enabled` | boolean | `true` | `false` makes every telemetry write a no-op, including the snapshot. |
+| `telemetry.content` | boolean | `false` | Record prompt and output content, not only metadata. Run 1 records metadata only; content capture comes with the Claude stream capture in a later run. This repo sets `true`. |
+| `telemetry.export.endpoint` | URL | unset | Export target. Reserved: run 1 does not export. Nothing leaves the machine unless this is set. |
+| `telemetry.export.headers` | `Record<string, string>` | unset | Headers sent with the export. Reserved. |
+
+The `telemetry` section itself is optional and defaults to `{ enabled: true, content: false }`.
+
+### Telemetry
+loopsync records local, schema-versioned JSONL so that later runs can measure and improve loopsync. The code is in `src/telemetry/` (`paths.ts`, `writer.ts`, `index.ts`).
+
+**Directory.** All telemetry for a run is in `.loopsync/telemetry/<runId>/`, not in `.loopsync/runs/<runId>/`, because `clean` deletes the run directory and failed runs are the most useful data. `runId` must match `[A-Za-z0-9._-]+`.
+
+**Streams.** One file per stream, one JSON object per line:
+
+* `events.jsonl` — loopsync actions (`emitEvent`).
+* `outcomes.jsonl` — labels (`emitOutcome`).
+* `attempts.jsonl`, `otel.jsonl`, `hooks.jsonl` — names reserved for the Claude stream, OTLP, and hook capture of a later run. Run 1 does not write them.
+
+**Snapshot.** Before `clean` removes a run directory, and when `land` succeeds, `snapshotRunForTelemetry` (`src/actions/clean.ts`) copies `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/` to `.loopsync/telemetry/<runId>/snapshot/`. Missing entries are skipped. It does nothing when `telemetry.enabled` is `false`.
+
+**Common fields.** Every record starts with these fields. The context sets the optional fields when they are known; a record's own fields can override them, but never `schema`, `ts`, `runId`, or `kind`.
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `schema` | `1` | `TELEMETRY_SCHEMA_VERSION` |
+| `ts` | string | ISO 8601 time of the write |
+| `runId` | string | |
+| `kind` | string | Record kind (see below) |
+| `taskId` | string, optional | |
+| `attempt` | number, optional | 1-based (`task.attempts + 1`) |
+| `wave` | number, optional | |
+| `gitSha` | string, optional | |
+
+**Event kinds (`events.jsonl`).**
+
+| Kind | Emitted by | Fields |
+| :--- | :--- | :--- |
+| `action.call` | `invokeAction` (`src/actions/define-action.ts`), for every registry action when the input or context has a `runId` | `action`, `surface` (`cli` or `mcp`), `durationMs`, `ok`, `errorName` (on error only) |
+| `wave.start` | `wave` | `harness`, `model` (or `null`), `taskIds`, `maxWorkers` |
+| `wave.end` | `wave` | `harness`, `model`, `taskIds`, `status`, `passed`, `counts` (`completed`, `failed`, `blocked`, `skipped`), `durationMs`, `abortReason` (when set). On an unexpected error: `status: "error"`, `passed: false`, `errorName`, no `counts`. `gitSha` is the verified candidate SHA when verify ran. |
+| `attempt.start` | `wave`, per worker | `harness`, `model`, `timeoutSec` |
+| `attempt.end` | `wave`, per worker | `exitCode` (or `null`), `timedOut`, `durationMs`, `outcome` (`passed`, `failed`, `launch_failed`), `failureHash` (on failure) |
+| `guard.trip` | `wave` worker inspection; `verify` | `guard`, `paths`. Wave guards: `dirty`, `no_change`, `owned_path`, `protected_path`, `pushed` (`paths` is the branch). Verify guards: `drift` (adds `targetRef`), `protected_path`, `diff_size` (adds `totalFiles`, `totalLines`, `violations`). |
+| `redaction` | worker logs (`where: "worker.log"`), verify logs (`where: "verify.log.<checkId>"`), and the telemetry writer itself (`where: "telemetry.<stream>.<kind>"`) | `where`, `count`. Written only when `count > 0`. |
+| `retry` | `wave` failure handling | `failureHash`, `nextAttempt`, `maxRetries` |
+| `circuit.abort` | `wave` | `reason`: `identical_failure_hash` or `max_retries` (adds `failureHash` or `attempts`, and `maxRetries`), or `deadline` (adds `maxRunWallClockSec`, `taskIds`) |
+| `verify.check` | `verify`, per Tier 1 check | `checkId`, `required`, `durationMs`, `exitCode`, `passed`, `passedWithBaseline`, `failureHash` (or `null`) |
+| `judge.verdict` | `verify`, when Tier 3 runs | `mode`, `model`, `verdict`, `confidence`, `latencyMs`, `estimatedCostUsd`, `criteria` |
+| `receipt.written` | `verify` | `sha`, `passed` |
+| `pr.open` | `pr` | `pr`, `url`, `created`, `branch`, `base`, `sha` |
+| `land` | `land` | `landedSha`, `baseBranch`, `rebased`, `verifyPassed` (when verify ran) |
+| `clean` | `clean` | `force`, `keptRunDirectory`, `removed`, `kept`, `warnings` (counts) |
+| `ci.result` | `ci` | `conclusion` (`pending` when not final), `pr`, `sha`, `branch`, `runs`, `failed`, `infra`, `reruns` |
+
+**Outcome kinds (`outcomes.jsonl`).**
+
+| Kind | Emitted by | Fields |
+| :--- | :--- | :--- |
+| `review` | `land` | `passed`, `reviewer`, `summary` |
+| `land` | `land` | `landedSha`, `baseBranch` |
+| `ci` | `ci`, only for a final conclusion | `conclusion`, `pr`, `sha` |
+| `judge_label` | `judge-label`; `land` when it labels Tier 3 records | `label`, `source`, `sha` (when given), `labeled`. From `land`: `label: "pass"`, `source: "human"`, `sha` is the landed SHA. |
+
+**Privacy and safety defaults.**
+
+* Metadata is on (`telemetry.enabled: true`). Content is off (`telemetry.content: false`).
+* Every string in every record passes through `redactSecretsCounted` (`src/guards/circuit-breaker.ts`) before the write. A `redaction` event records the count.
+* Nothing leaves the machine. Export is opt-in through `telemetry.export.endpoint` and is not built in run 1.
+* Telemetry never throws into the caller and never changes an action, wave, or verify result. A bad `runId`, an unserializable value, or an I/O error drops the record. Appends to one file are serialized, so parallel writes never interleave.
 
 ### Core TypeScript Interfaces (`src/adapters/types.ts`)
 ```typescript
