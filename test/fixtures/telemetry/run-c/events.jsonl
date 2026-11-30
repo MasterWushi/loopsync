@@ -1,0 +1,4 @@
+{"schema":1,"ts":"2026-11-03T10:00:00.000Z","runId":"run-c","kind":"wave.start","wave":0,"harness":"claude","model":null,"taskIds":["T1","T2"],"maxWorkers":2}
+{"schema":1,"ts":"2026-11-03T10:00:01.000Z","runId":"run-c","kind":"attempt.end","taskId":"T1","attempt":1,"wave":0,"exitCode":0,"timedOut":false,"durationMs":1000,"outcome":"passed"}
+{"schema":1,"ts":"2026-11-03T10:00:01.000Z","runId":"run-c","kind":"attempt.end","taskId":"T2","attempt":1,"wave":0,"exitCode":0,"timedOut":false,"durationMs":1000,"outcome":"passed"}
+{"schema":1,"ts":"2026-11-03T10:00:02.000Z","runId":"run-c","kind":"wave.end","wave":0,"harness":"claude","model":null,"taskIds":["T1","T2"],"status":"completed","passed":true,"counts":{"completed":2,"failed":0,"blocked":0,"skipped":0},"durationMs":2000}

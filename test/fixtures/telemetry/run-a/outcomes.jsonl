@@ -1,0 +1,2 @@
+{"schema":1,"ts":"2026-11-01T10:10:00.000Z","runId":"run-a","kind":"review","passed":true,"reviewer":"subagent","summary":"ok"}
+{"schema":1,"ts":"2026-11-01T10:10:01.000Z","runId":"run-a","kind":"land","landedSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseBranch":"main"}

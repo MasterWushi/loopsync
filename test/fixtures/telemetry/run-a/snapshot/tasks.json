@@ -1,0 +1,7 @@
+{
+  "runId": "run-a",
+  "tasks": [
+    { "id": "T1", "wave": 0, "title": "one", "status": "completed", "attempts": 1, "failureHashes": [] },
+    { "id": "T2", "wave": 0, "title": "two", "status": "completed", "attempts": 2, "failureHashes": ["hashA"] }
+  ]
+}

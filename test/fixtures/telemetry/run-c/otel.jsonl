@@ -1,0 +1,2 @@
+{"schema":1,"ts":"2026-11-03T10:00:00.500Z","runId":"run-c","kind":"otel.log","taskId":"T1","attempt":1,"wave":0,"name":"tool_result","value":null,"attributes":{"event.name":"tool_result","tool_name":"Read","success":"true"},"resource":{}}
+{"schema":1,"ts":"2026-11-03T10:00:00.600Z","runId":"run-c","kind":"otel.log","taskId":"T2","attempt":1,"wave":0,"name":"tool_result","value":null,"attributes":{"event.name":"tool_result","tool_name":"Read","success":"true"},"resource":{}}

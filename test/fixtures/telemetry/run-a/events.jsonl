@@ -1,0 +1,14 @@
+{"schema":1,"ts":"2026-11-01T10:00:00.000Z","runId":"run-a","kind":"wave.start","wave":0,"harness":"claude","model":null,"taskIds":["T1","T2"],"maxWorkers":2}
+{"schema":1,"ts":"2026-11-01T10:00:01.000Z","runId":"run-a","kind":"attempt.start","taskId":"T1","attempt":1,"wave":0,"harness":"claude","model":null,"timeoutSec":900}
+{"schema":1,"ts":"2026-11-01T10:00:01.000Z","runId":"run-a","kind":"attempt.start","taskId":"T2","attempt":1,"wave":0,"harness":"claude","model":null,"timeoutSec":900}
+{"schema":1,"ts":"2026-11-01T10:00:02.000Z","runId":"run-a","kind":"attempt.end","taskId":"T1","attempt":1,"wave":0,"exitCode":0,"timedOut":false,"durationMs":1000,"outcome":"passed"}
+{"schema":1,"ts":"2026-11-01T10:00:03.000Z","runId":"run-a","kind":"attempt.end","taskId":"T2","attempt":1,"wave":0,"exitCode":1,"timedOut":false,"durationMs":2000,"outcome":"failed","failureHash":"hashA"}
+{"schema":1,"ts":"2026-11-01T10:00:03.100Z","runId":"run-a","kind":"guard.trip","taskId":"T2","attempt":1,"wave":0,"guard":"no_change","paths":[]}
+{"schema":1,"ts":"2026-11-01T10:00:03.200Z","runId":"run-a","kind":"retry","taskId":"T2","attempt":1,"wave":0,"failureHash":"hashA","nextAttempt":2,"maxRetries":3}
+{not valid json
+{"schema":1,"ts":"2026-11-01T10:00:04.000Z","runId":"run-a","kind":"attempt.start","taskId":"T2","attempt":2,"wave":0,"harness":"claude","model":null,"timeoutSec":900}
+{"schema":1,"ts":"2026-11-01T10:00:05.500Z","runId":"run-a","kind":"attempt.end","taskId":"T2","attempt":2,"wave":0,"exitCode":0,"timedOut":false,"durationMs":1500,"outcome":"passed"}
+{"schema":2,"ts":"2026-11-01T10:00:05.600Z","runId":"run-a","kind":"attempt.end","taskId":"T9","attempt":1,"wave":0,"durationMs":99999,"outcome":"passed"}
+{"schema":1,"ts":"2026-11-01T10:00:05.700Z","runId":"run-a","kind":"verify.check","wave":0,"checkId":"typecheck","required":true,"durationMs":300,"exitCode":0,"passed":true,"passedWithBaseline":false,"failureHash":null}
+{"schema":1,"ts":"2026-11-01T10:00:05.900Z","runId":"run-a","kind":"verify.check","wave":0,"checkId":"test","required":true,"durationMs":200,"exitCode":0,"passed":true,"passedWithBaseline":false,"failureHash":null}
+{"schema":1,"ts":"2026-11-01T10:00:06.000Z","runId":"run-a","kind":"wave.end","wave":0,"harness":"claude","model":null,"taskIds":["T1","T2"],"status":"completed","passed":true,"counts":{"completed":2,"failed":0,"blocked":0,"skipped":0},"durationMs":6000,"exportErrors":0}
