@@ -211,9 +211,10 @@ const WORKER_RULES = [
   "# loopsync worker rules",
   "- You run inside an isolated git worktree. Work only in the current directory.",
   "- Change only the task's owned paths (if listed). Never edit protected paths.",
-  "- When the task is done, stage your changes and make one local commit: `git add <files>` then `git commit -m \"<message>\"`.",
+  "- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.",
   "- Never push, never switch branches, never reset, rebase, or amend.",
-  "- To check your work, call the loopsync `verify` MCP tool (no arguments) before you commit.",
+  "- To run the project's checks, call the loopsync `verify` MCP tool (no arguments). Shell commands may be denied.",
+  "- Stop when `verify` passes and the task is complete.",
 ].join("\n");
 
 async function buildWorkerPrompt(options: {
@@ -297,6 +298,29 @@ async function assertBranchNotPushed(repoRoot: string, branch: string): Promise<
  * Run the post-exit worker guards from V1_DESIGN §2.6:
  * correct worktree toplevel, no remote push, ownedPaths, protected paths, and commits.
  */
+/** Stage and commit everything the worker left in its worktree (never pushes). */
+async function commitWorkerChanges(entry: WorkerEntry): Promise<void> {
+  const cwd = entry.worktreePath;
+  await assertInsideWorktree(cwd, cwd);
+  await gitOutput(cwd, ["add", "-A"]);
+  let hasIdentity = true;
+  try {
+    hasIdentity = (await gitOutput(cwd, ["config", "user.email"])).trim().length > 0;
+  } catch {
+    hasIdentity = false;
+  }
+  const identity = hasIdentity
+    ? []
+    : ["-c", "user.name=loopsync", "-c", "user.email=loopsync@localhost"];
+  await gitOutput(cwd, [
+    ...identity,
+    "commit",
+    "--no-verify",
+    "-m",
+    `loopsync(${entry.task.id}): ${entry.task.title}`,
+  ]);
+}
+
 async function inspectWorker(
   entry: WorkerEntry,
   result: HarnessResult,
@@ -314,8 +338,12 @@ async function inspectWorker(
   try {
     await assertInsideWorktree(entry.worktreePath, entry.worktreePath);
 
+    // Code is law: loopsync commits the worker's changes itself, so a worker never needs
+    // git write permission. The ownedPaths and protected-path guards below check the result.
     const dirty = (await gitOutput(entry.worktreePath, ["status", "--porcelain"])).trim();
-    if (dirty) {
+    if (dirty && problems.length === 0) {
+      await commitWorkerChanges(entry);
+    } else if (dirty) {
       problems.push(`Worker left uncommitted changes: ${firstLines(dirty, 5)}`);
     }
 

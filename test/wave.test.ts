@@ -119,6 +119,7 @@ async function writeFakeHarness(root: string): Promise<string> {
       '  file="task-$task.txt"',
       "fi",
       "printf 'work %s\\n' \"$(basename \"$(pwd)\")\" > \"$file\"",
+      'if [ -n "${FAKE_NO_COMMIT:-}" ]; then exit 0; fi',
       "git add -A",
       'git -c user.name=fake -c user.email=fake@example.test commit -m "fake task commit" >/dev/null',
       "",
@@ -254,6 +255,22 @@ describe("wave action", () => {
     expect(state.currentWave).toBe(1);
     const execution = await readFile(join(runDirectory(fixture.repo, RUN_ID), "EXECUTION.md"), "utf8");
     expect(execution).toContain("| completed |");
+  });
+
+  it("commits changes a worker left uncommitted, then integrates them", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "No commit" }] });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    process.env.FAKE_NO_COMMIT = "1";
+    try {
+      const result = await runWave(fixture.repo, NO_WAIT);
+      expect(result.passed).toBe(true);
+      expect(result.integrated).toEqual(["T1"]);
+    } finally {
+      delete process.env.FAKE_NO_COMMIT;
+    }
+    const subject = (await git(fixture.worktreePath, ["log", "--format=%s", "-1"])).trim();
+    expect(subject).toBe("loopsync(T1): No commit");
+    await readFile(join(fixture.worktreePath, "task-T1.txt"), "utf8");
   });
 
   it("resets the candidate and records a failure hash when candidate verification fails", async () => {

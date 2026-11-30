@@ -128,12 +128,13 @@ describe("claude worker permissions", () => {
     logPath: "/tmp/log",
   };
 
-  it("pre-allows only edit, local git, and loopsync MCP tools in work mode", () => {
+  it("pre-allows only edit, read-only git, and loopsync MCP tools in work mode", () => {
     const { args } = getHarness("claude").buildArgv({ ...base, mode: "work" });
     const allowed = args[args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
     expect(args).toContain("--allowedTools");
     expect(allowed).toContain("Edit");
-    expect(allowed).toContain("Bash(git commit:*)");
+    expect(allowed).toContain("Bash(git status:*)");
+    expect(allowed.some((tool) => tool.includes("git commit") || tool.includes("git add"))).toBe(false);
     expect(allowed).toContain("mcp__loopsync__verify");
     expect(allowed.some((tool) => tool.includes("push") || tool.includes("reset"))).toBe(false);
   });

@@ -38,7 +38,8 @@ contract for how they work. All rules in `INVARIANTS.md` still apply: every new 
    provider prompt cache for the shared prefix). Cap at `--max-workers`.
 5. Worker prompt = static prefix (AGENTS.md content if present, pinned SPEC.md, the task) then the
    dynamic suffix (attempt number, last failure excerpt, budget). No timestamps or ids in the prefix.
-6. Workers commit locally only. After a worker exits, the orchestrator asserts:
+6. Workers never commit or push. After a worker exits cleanly, the orchestrator commits its
+   changes (`loopsync(<taskId>): <title>`) in the worker worktree, then asserts:
    worktree toplevel is correct; the remote branch was not pushed; every changed path matches the
    task's `ownedPaths` (if non-empty) and no protected path is changed.
    A worker that breaks a guard fails its task.

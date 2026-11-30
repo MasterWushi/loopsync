@@ -41,7 +41,8 @@ function defaultMcpServerCommand(): { command: string; args: string[] } {
 }
 
 /**
- * Tools a headless `dontAsk` worker may use: file edits, local-only git, and loopsync MCP.
+ * Tools a headless `dontAsk` worker may use: file edits, read-only git, and loopsync MCP.
+ * loopsync itself commits the worker's changes.
  * Anything else (push, reset, network) is denied by Claude Code's permission system.
  */
 export const CLAUDE_WORKER_ALLOWED_TOOLS = [
@@ -53,8 +54,6 @@ export const CLAUDE_WORKER_ALLOWED_TOOLS = [
   "Bash(git status:*)",
   "Bash(git diff:*)",
   "Bash(git log:*)",
-  "Bash(git add:*)",
-  "Bash(git commit:*)",
   "mcp__loopsync__probe",
   "mcp__loopsync__verify",
   "mcp__loopsync__drift",
