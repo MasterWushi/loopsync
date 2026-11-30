@@ -13,7 +13,12 @@ import {
 import { buildWorkerCommitMessage } from "../git/commit-message.js";
 import { currentHeadSha, gitOutput } from "../git/drift.js";
 import { setupWorktree } from "../git/worktree-setup.js";
-import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/worktree.js";
+import {
+  assertInsideWorktree,
+  createWorktree,
+  removeWorktree,
+  workerRefName,
+} from "../git/worktree.js";
 import {
   evaluateFailureHash,
   matchesGlob,
@@ -223,6 +228,10 @@ export interface WorkerEntry {
   branch: string;
   prompt: string;
   logPath: string;
+  /** Worker commits kept at `refs/loopsync/<runId>/<taskId>/a<attempt>` (set once saved). */
+  savedRef?: string;
+  /** True once the worker worktree was prepared and the harness was started. */
+  launched?: boolean;
 }
 
 interface WorkerOutcome {
@@ -373,6 +382,8 @@ async function buildWorkerPrompt(options: {
   maxRetries: number;
   harness: HarnessName;
   promptSuffix?: string;
+  /** Note about commits reused (or not reused) from a saved worker ref. */
+  reuseNote?: string;
 }): Promise<string> {
   const runDir = runDirectory(options.repoRoot, options.runId);
   const logDir = logsDir(options.repoRoot, options.runId);
@@ -409,6 +420,9 @@ async function buildWorkerPrompt(options: {
       `${options.budget.maxTaskWallClockSec}s wall clock per task, ` +
       `$${options.budget.maxRunUsd} run budget.`,
   ];
+  if (options.reuseNote?.trim()) {
+    dynamic.push("## Saved work from an earlier attempt", options.reuseNote.trim());
+  }
   const workerTail = tail(previousWorkerLog, 1200);
   if (workerTail) {
     dynamic.push("## Last worker output (tail)", workerTail);
@@ -448,6 +462,140 @@ async function assertBranchNotPushed(repoRoot: string, branch: string): Promise<
  * Run the post-exit worker guards from V1_DESIGN §2.6:
  * correct worktree toplevel, no remote push, ownedPaths, protected paths, and commits.
  */
+/** `-c user.*` fallback args when the repo has no committer identity configured. */
+async function gitIdentityArgs(cwd: string): Promise<string[]> {
+  let hasIdentity = true;
+  try {
+    hasIdentity = (await gitOutput(cwd, ["config", "user.email"])).trim().length > 0;
+  } catch {
+    hasIdentity = false;
+  }
+  return hasIdentity ? [] : ["-c", "user.name=loopsync", "-c", "user.email=loopsync@localhost"];
+}
+
+/**
+ * Keep a worker branch's commits (those after `baseSha`) at
+ * `refs/loopsync/<runId>/<taskId>/a<attempt>` so deleting the branch never loses them.
+ * Returns the ref, or null when the branch is missing or has no commits.
+ */
+async function saveWorkerRef(
+  repoRoot: string,
+  runId: string,
+  entry: WorkerEntry,
+  baseSha: string
+): Promise<string | null> {
+  if (entry.savedRef) {
+    return entry.savedRef;
+  }
+  const branchRef = `refs/heads/${entry.branch}`;
+  let tip: string;
+  try {
+    tip = (await gitOutput(repoRoot, ["rev-parse", "--verify", "--quiet", `${branchRef}^{commit}`])).trim();
+  } catch {
+    return null;
+  }
+  if (!tip) {
+    return null;
+  }
+  const count = Number((await gitOutput(repoRoot, ["rev-list", "--count", `${baseSha}..${tip}`])).trim());
+  if (!Number.isFinite(count) || count === 0) {
+    return null;
+  }
+  const ref = workerRefName(runId, entry.task.id, entry.task.attempts + 1);
+  await gitOutput(repoRoot, ["update-ref", ref, tip]);
+  entry.savedRef = ref;
+  return ref;
+}
+
+/**
+ * Cherry-pick the commits of a saved worker ref onto a fresh worker branch before launch.
+ * On a conflict the pick is aborted and the worker starts from a clean branch.
+ * Returns the note for the worker prompt.
+ */
+async function reuseSavedCommits(
+  entry: WorkerEntry,
+  savedRef: string,
+  baseSha: string
+): Promise<{ reused: boolean; note: string }> {
+  const cwd = entry.worktreePath;
+  await assertInsideWorktree(cwd, cwd);
+  let commits: string[];
+  try {
+    commits = splitLines(
+      await gitOutput(cwd, ["rev-list", "--reverse", "--no-merges", `${baseSha}..${savedRef}`])
+    );
+  } catch (error) {
+    return {
+      reused: false,
+      note:
+        `loopsync could not read the saved commits at ${savedRef} (${errorMessage(error)}). ` +
+        "You start from a clean branch.",
+    };
+  }
+  if (commits.length === 0) {
+    return { reused: false, note: "" };
+  }
+  try {
+    // --no-commit: the saved work becomes staged changes, so loopsync commits it with this
+    // attempt's changes after the worker exits (workers never commit themselves).
+    await gitOutput(cwd, ["cherry-pick", "--no-commit", ...commits]);
+    return {
+      reused: true,
+      note:
+        `An earlier attempt of this task passed the worker checks, but its work was discarded ` +
+        `when the candidate was reset. loopsync cherry-picked its ${commits.length} commit(s) ` +
+        `from ${savedRef} into this worktree as uncommitted changes before you started. Review ` +
+        "that work, fix what the last failure needs, and do not redo it from scratch.",
+    };
+  } catch {
+    try {
+      await gitOutput(cwd, ["cherry-pick", "--abort"]);
+    } catch {
+      // No sequencer state to abort; the reset below restores the branch.
+    }
+    await gitOutput(cwd, ["reset", "--hard", baseSha]);
+    await gitOutput(cwd, ["clean", "-fd"]);
+    return {
+      reused: false,
+      note:
+        `An earlier attempt of this task left commits at ${savedRef}, but they did not apply ` +
+        "cleanly to this branch, so you start from a clean branch. You can inspect them with " +
+        `\`git log -p ${baseSha}..${savedRef}\` and redo the useful parts.`,
+    };
+  }
+}
+
+/**
+ * Set or clear each launched task's `savedRef`. A task keeps a ref only when its worker
+ * passed inspection (and integration) but the candidate was reset. Work from a worker that
+ * a guard rejected (for example protected paths) is saved but never reused automatically.
+ */
+function applySavedRefs(
+  tasks: TasksJson,
+  entries: WorkerEntry[],
+  outcomeById: Map<string, WorkerOutcome>,
+  candidateReset: boolean
+): TasksJson {
+  const byId = new Map(entries.map((entry) => [entry.task.id, entry]));
+  return {
+    ...tasks,
+    tasks: tasks.tasks.map((task) => {
+      const entry = byId.get(task.id);
+      const outcome = outcomeById.get(task.id);
+      if (!entry?.launched || !outcome) {
+        // The worker never ran this wave: keep what the task had.
+        return task;
+      }
+      const next: Task = { ...task };
+      delete next.savedRef;
+      if (candidateReset && outcome.ok && entry.savedRef && task.status !== "completed") {
+        next.savedRef = entry.savedRef;
+      }
+      return next;
+    }),
+  };
+}
+
 /** Stage and commit everything the worker left in its worktree (never pushes). */
 async function commitWorkerChanges(
   entry: WorkerEntry,
@@ -457,15 +605,7 @@ async function commitWorkerChanges(
   const cwd = entry.worktreePath;
   await assertInsideWorktree(cwd, cwd);
   await gitOutput(cwd, ["add", "-A"]);
-  let hasIdentity = true;
-  try {
-    hasIdentity = (await gitOutput(cwd, ["config", "user.email"])).trim().length > 0;
-  } catch {
-    hasIdentity = false;
-  }
-  const identity = hasIdentity
-    ? []
-    : ["-c", "user.name=loopsync", "-c", "user.email=loopsync@localhost"];
+  const identity = await gitIdentityArgs(cwd);
   await gitOutput(cwd, [
     ...identity,
     "commit",
@@ -879,9 +1019,21 @@ async function writeVerifyFailureLog(
 async function cleanupWorkers(
   repoRoot: string,
   entries: WorkerEntry[],
-  warnings: string[]
+  warnings: string[],
+  saved: { runId: string; baseSha: string }
 ): Promise<void> {
   for (const entry of entries) {
+    if (entry.launched) {
+      try {
+        // Keep the worker's commits before its branch is deleted.
+        await saveWorkerRef(repoRoot, saved.runId, entry, saved.baseSha);
+      } catch (error) {
+        warnings.push(
+          `Could not save worker commits of ${entry.branch}: ${errorMessage(error)}; kept the branch.`
+        );
+        continue;
+      }
+    }
     try {
       await removeWorktree(repoRoot, entry.worktreePath, true);
     } catch {
@@ -1258,6 +1410,18 @@ export async function executeWave(
           throw new Error(`Worker branch ${entry.branch} is still checked out in another worktree`);
         }
         await createWorktree(repoRoot, entry.branch, preWaveSha, `${runId}--${entry.task.id}`);
+        let reuseNote: string | undefined;
+        if (entry.task.savedRef) {
+          const reuse = await reuseSavedCommits(entry, entry.task.savedRef, preWaveSha);
+          reuseNote = reuse.note || undefined;
+          if (reuseNote) {
+            warnings.push(
+              reuse.reused
+                ? `Task ${entry.task.id}: reused saved commits from ${entry.task.savedRef}.`
+                : `Task ${entry.task.id}: saved commits at ${entry.task.savedRef} were not reused; the worker starts clean.`
+            );
+          }
+        }
         await setupWorktree(repoRoot, entry.worktreePath, config, detected, {
           logDir: logsDir(repoRoot, runId),
           maxChars: config.circuitBreakers.toolOutputMaxChars,
@@ -1272,7 +1436,9 @@ export async function executeWave(
           maxRetries: config.circuitBreakers.maxWaveRetries,
           harness: input.harness,
           ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
+          ...(reuseNote ? { reuseNote } : {}),
         });
+        entry.launched = true;
         launchEntries.push(entry);
       } catch (error) {
         const reason = `Failed to prepare worker worktree: ${errorMessage(error)}`;
@@ -1309,6 +1475,14 @@ export async function executeWave(
     );
     for (const outcome of launched) {
       outcomeById.set(outcome.task.id, outcome);
+    }
+    // Keep every worker's commits on a ref before the candidate can be reset.
+    for (const entry of launchEntries) {
+      try {
+        await saveWorkerRef(repoRoot, runId, entry, preWaveSha);
+      } catch (error) {
+        warnings.push(`Could not save worker commits of ${entry.branch}: ${errorMessage(error)}`);
+      }
     }
 
     // Integrate successful workers in task-id order.
@@ -1372,15 +1546,20 @@ export async function executeWave(
         const commitById = new Map(
           finalOutcomes.map((outcome) => [outcome.task.id, outcome.commitSha ?? null])
         );
-        tasksAfter = {
-          ...tasksJson,
-          currentWave: wave + 1,
-          tasks: tasksJson.tasks.map((task) =>
-            commitById.has(task.id)
-              ? { ...task, status: "completed", commitSha: commitById.get(task.id) ?? null }
-              : task
-          ),
-        };
+        tasksAfter = applySavedRefs(
+          {
+            ...tasksJson,
+            currentWave: wave + 1,
+            tasks: tasksJson.tasks.map((task) =>
+              commitById.has(task.id)
+                ? { ...task, status: "completed", commitSha: commitById.get(task.id) ?? null }
+                : task
+            ),
+          },
+          workerEntries,
+          outcomeById,
+          false
+        );
         await writeTasks(repoRoot, runId, tasksAfter);
         await writeRunState(repoRoot, runId, {
           ...state,
@@ -1409,7 +1588,7 @@ export async function executeWave(
           applied.decisions,
           config.circuitBreakers.maxWaveRetries
         );
-        tasksAfter = applied.tasks;
+        tasksAfter = applySavedRefs(applied.tasks, workerEntries, outcomeById, true);
         await writeTasks(repoRoot, runId, tasksAfter);
         await writeRunState(repoRoot, runId, {
           ...state,
@@ -1436,7 +1615,7 @@ export async function executeWave(
         applied.decisions,
         config.circuitBreakers.maxWaveRetries
       );
-      tasksAfter = applied.tasks;
+      tasksAfter = applySavedRefs(applied.tasks, workerEntries, outcomeById, true);
       await writeTasks(repoRoot, runId, tasksAfter);
       await writeRunState(repoRoot, runId, {
         ...state,
@@ -1476,7 +1655,7 @@ export async function executeWave(
     throw error;
   } finally {
     await closeReceiver();
-    await cleanupWorkers(repoRoot, workerEntries, warnings);
+    await cleanupWorkers(repoRoot, workerEntries, warnings, { runId, baseSha: preWaveSha });
     await writeExecutionMd(repoRoot, runId, tasksAfter);
   }
 

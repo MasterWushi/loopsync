@@ -112,6 +112,7 @@ async function writeFakeHarness(root: string): Promise<string> {
     [
       "#!/bin/sh",
       "set -eu",
+      'if [ -n "${FAKE_ARGS_OUT:-}" ]; then printf \'%s\\n\' "$@" > "$FAKE_ARGS_OUT"; fi',
       'if [ -n "${FAKE_SLEEP:-}" ]; then sleep "$FAKE_SLEEP"; fi',
       'if [ "${FAKE_MODE:-ok}" = "fail" ]; then',
       '  echo "fake harness failure" >&2',
@@ -609,5 +610,121 @@ describe("wave action", () => {
     const head = (await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim();
     expect(head).toBe(fixture.preWaveSha);
     expect(await fileExists(join(fixture.worktreePath, "shared.txt"))).toBe(false);
+  });
+
+  describe("saved worker refs", () => {
+    afterEach(() => {
+      delete process.env.FAKE_ARGS_OUT;
+    });
+
+    async function refSha(repo: string, ref: string): Promise<string | null> {
+      try {
+        return (await git(repo, ["rev-parse", "--verify", "--quiet", ref])).trim() || null;
+      } catch {
+        return null;
+      }
+    }
+
+    it("keeps worker commits on a ref after a failed candidate verify and reuses them next attempt", async () => {
+      const fixture = await setupRun(root, {
+        tasks: [{ id: "T1", title: "First" }],
+        tier1: [
+          { id: "gate", cmd: `test -f '${join(root, "pass")}'`, timeoutSec: 10, required: true },
+        ],
+      });
+      process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+      const first = await runWave(fixture.repo, NO_WAIT);
+      expect(first.action).toBe("failed");
+      const ref = `refs/loopsync/${RUN_ID}/T1/a1`;
+      const saved = await refSha(fixture.repo, ref);
+      expect(saved).toMatch(/^[0-9a-f]{40}$/);
+      expect((await git(fixture.repo, ["show", `${ref}:task-T1.txt`])).trim()).toContain("run1--T1");
+      expect((await git(fixture.repo, ["branch", "--list", "loopsync/run1--T1"])).trim()).toBe("");
+      expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.savedRef).toBe(ref);
+
+      // Make the checks pass; the next worker adds one more file on top of the reused commit.
+      await writeFile(join(root, "pass"), "");
+      process.env.FAKE_FILE = "extra.txt";
+      process.env.FAKE_ARGS_OUT = join(root, "args.txt");
+
+      const second = await runWave(fixture.repo, NO_WAIT);
+      expect(second.action).toBe("advanced");
+      expect(second.warnings).toContain(`Task T1: reused saved commits from ${ref}.`);
+      const prompt = await readFile(join(root, "args.txt"), "utf8");
+      expect(prompt).toContain("## Saved work from an earlier attempt");
+      expect(prompt).toContain(`cherry-picked its 1 commit(s) from ${ref}`);
+      expect(await fileExists(join(fixture.worktreePath, "task-T1.txt"))).toBe(true);
+      expect(await fileExists(join(fixture.worktreePath, "extra.txt"))).toBe(true);
+
+      const task = (await readTasks(fixture.repo, RUN_ID)).tasks[0];
+      expect(task?.status).toBe("completed");
+      expect(task?.savedRef).toBeUndefined();
+      expect(await refSha(fixture.repo, `refs/loopsync/${RUN_ID}/T1/a2`)).toMatch(/^[0-9a-f]{40}$/);
+    });
+
+    it("saves the ref of a passing worker when another task fails, but not for the failed task", async () => {
+      const fixture = await setupRun(root, {
+        tasks: [
+          { id: "T1", title: "First" },
+          { id: "T2", title: "Second", ownedPaths: ["src/**"] },
+        ],
+      });
+      process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+      const result = await runWave(fixture.repo, NO_WAIT);
+      expect(result.action).toBe("failed");
+      expect(result.tasks.find((task) => task.taskId === "T1")?.status).toBe("skipped");
+      const tasks = await readTasks(fixture.repo, RUN_ID);
+      expect(tasks.tasks.find((task) => task.id === "T1")?.savedRef).toBe(`refs/loopsync/${RUN_ID}/T1/a1`);
+      expect(tasks.tasks.find((task) => task.id === "T2")?.savedRef).toBeUndefined();
+      // The rejected worker's commits are still kept, only never reused automatically.
+      expect(await refSha(fixture.repo, `refs/loopsync/${RUN_ID}/T2/a1`)).toMatch(/^[0-9a-f]{40}$/);
+    });
+
+    it("keeps protected-path work on a ref but never sets savedRef", async () => {
+      const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+      process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+      process.env.FAKE_FILE = "loopsync.json";
+
+      const result = await runWave(fixture.repo, NO_WAIT);
+      expect(result.action).toBe("failed");
+      expect(result.tasks[0]?.reason).toContain("Protected paths modified");
+      expect(await refSha(fixture.repo, `refs/loopsync/${RUN_ID}/T1/a1`)).toMatch(/^[0-9a-f]{40}$/);
+      expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.savedRef).toBeUndefined();
+    });
+
+    it("starts the worker clean and names the ref when saved commits conflict", async () => {
+      const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+      // A saved commit that edits README.md from the old base.
+      await git(fixture.repo, ["checkout", "-q", "-b", "side", "main"]);
+      await writeFixture(fixture.repo, "README.md", "side\n");
+      await git(fixture.repo, ["add", "README.md"]);
+      await gitCommit(fixture.repo, "side change");
+      const ref = `refs/loopsync/${RUN_ID}/T1/a1`;
+      await git(fixture.repo, ["update-ref", ref, "side"]);
+      await git(fixture.repo, ["checkout", "-q", "main"]);
+      // The candidate changes README.md too, so the saved commit cannot apply.
+      await writeFixture(fixture.worktreePath, "README.md", "candidate\n");
+      await git(fixture.worktreePath, ["add", "README.md"]);
+      await gitCommit(fixture.worktreePath, "candidate change");
+      const tasks = await readTasks(fixture.repo, RUN_ID);
+      await writeTasks(fixture.repo, RUN_ID, {
+        ...tasks,
+        tasks: tasks.tasks.map((task) => ({ ...task, attempts: 1, status: "failed", savedRef: ref })),
+      });
+      process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+      process.env.FAKE_ARGS_OUT = join(root, "args.txt");
+
+      const result = await runWave(fixture.repo, NO_WAIT);
+      expect(result.action).toBe("advanced");
+      expect(result.warnings).toContain(
+        `Task T1: saved commits at ${ref} were not reused; the worker starts clean.`
+      );
+      const prompt = await readFile(join(root, "args.txt"), "utf8");
+      expect(prompt).toContain(`left commits at ${ref}, but they did not apply`);
+      expect((await readFile(join(fixture.worktreePath, "README.md"), "utf8")).trim()).toBe("candidate");
+      expect(await fileExists(join(fixture.worktreePath, "task-T1.txt"))).toBe(true);
+    });
   });
 });

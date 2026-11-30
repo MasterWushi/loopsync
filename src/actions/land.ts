@@ -7,6 +7,7 @@ import { emitEvent, emitOutcome } from "../telemetry/index.js";
 import { runVerify } from "./verify.js";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
 import { resolveBaseBranch } from "../git/base-branch.js";
+import { deleteRunRefs, runRefPrefix } from "../git/worktree.js";
 import { currentHeadSha, gitOutput, isAncestorRef, refExists } from "../git/drift.js";
 import { labelJudgeEvals } from "../verify/judge.js";
 import {
@@ -371,6 +372,15 @@ export const landAction = defineAction({
       warnings.push(
         `Landing succeeded, but Tier 3 calibration labeling failed: ${errorMessage(error)}`
       );
+    }
+    // Saved worker commits are no longer needed once the run is landed.
+    try {
+      const refs = await deleteRunRefs(repoRoot, runId);
+      if (refs.length > 0) {
+        cleaned.push(`saved worker refs ${runRefPrefix(runId)}* (${refs.length})`);
+      }
+    } catch (error) {
+      warnings.push(`Landing succeeded, but saved worker refs were not deleted: ${errorMessage(error)}`);
     }
     if (!input.keep) {
       try {

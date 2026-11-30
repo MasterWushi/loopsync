@@ -27,6 +27,11 @@ export const taskSchema = z.object({
   attempts: z.number().int().nonnegative().default(0),
   failureHashes: z.array(z.string()).default([]),
   commitSha: z.string().nullable().default(null),
+  /**
+   * `refs/loopsync/<runId>/<taskId>/a<attempt>`: commits from an attempt that passed worker
+   * inspection but were discarded when the candidate was reset. The next attempt reuses them.
+   */
+  savedRef: z.string().optional(),
 });
 
 export const runBudgetSchema = z.object({

@@ -305,6 +305,23 @@ describe("land", () => {
     );
   });
 
+  it("deletes the run's saved worker refs, also with keep", async () => {
+    const { repo, runId, worktreePath } = await setupRun();
+    await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    await git(repo, ["update-ref", `refs/loopsync/${runId}/T1/a1`, "HEAD"]);
+    await git(repo, ["update-ref", "refs/loopsync/other-run/T1/a1", "HEAD"]);
+
+    const result = await landAction.handler(
+      { runId, review: REVIEW, keep: true },
+      { repoRoot: repo }
+    );
+
+    expect(result.cleaned).toEqual([`saved worker refs refs/loopsync/${runId}/* (1)`]);
+    const refs = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/loopsync/"]);
+    expect(refs.trim()).toBe("refs/loopsync/other-run/T1/a1");
+  });
+
   it("refuses when another worktree has the base branch checked out", async () => {
     const { repo, runId, worktreePath, baseSha } = await setupRun();
     await commitWork(worktreePath, "feature.txt", "feature\n");

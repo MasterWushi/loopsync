@@ -4,7 +4,7 @@ import { z } from "zod";
 import { actionTelemetryContext, defineAction } from "./define-action.js";
 import { resolveBaseBranch } from "../git/base-branch.js";
 import { gitOutput, isAncestorRef, refExists } from "../git/drift.js";
-import { removeWorktree } from "../git/worktree.js";
+import { deleteRunRefs, removeWorktree, runRefPrefix } from "../git/worktree.js";
 import { readRunState, runDirectory, type RunState } from "../state/store.js";
 import { emitEvent, telemetrySnapshotDirectory } from "../telemetry/index.js";
 
@@ -216,6 +216,18 @@ export async function cleanRun(
     kept.push(`Branch ${branch} kept: run state has no base branch to confirm the merge.`);
   } else {
     kept.push(`Branch ${branch} is not merged into ${baseBranch}; kept it (pass force to delete).`);
+  }
+
+  try {
+    const refs = await deleteRunRefs(repoRoot, runId);
+    if (refs.length > 0) {
+      removed.push(`saved worker refs ${runRefPrefix(runId)}* (${refs.length})`);
+    }
+  } catch (error) {
+    warnings.push(
+      `Could not delete saved worker refs ${runRefPrefix(runId)}*: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
   }
 
   const telemetry = await actionTelemetryContext(repoRoot, runId);

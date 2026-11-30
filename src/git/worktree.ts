@@ -192,6 +192,30 @@ export async function removeWorktree(
   await runGit(repoRoot, args);
 }
 
+/** Ref namespace that keeps a run's worker commits after the worker branch is deleted. */
+export function runRefPrefix(runId: string): string {
+  return `refs/loopsync/${runId}/`;
+}
+
+/** `refs/loopsync/<runId>/<taskId>/a<attempt>`: one worker attempt's saved commits. */
+export function workerRefName(runId: string, taskId: string, attempt: number): string {
+  return `${runRefPrefix(runId)}${taskId}/a${attempt}`;
+}
+
+/** Delete every `refs/loopsync/<runId>/*` ref. Returns the deleted ref names. */
+export async function deleteRunRefs(repoRoot: string, runId: string): Promise<string[]> {
+  const refs = (
+    await runGit(repoRoot, ["for-each-ref", "--format=%(refname)", runRefPrefix(runId)])
+  )
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (const ref of refs) {
+    await runGit(repoRoot, ["update-ref", "-d", ref]);
+  }
+  return refs;
+}
+
 /**
  * Resolve the main repository root, also when `cwd` is inside a linked worktree.
  * Run state lives under the main repo's `.loopsync/`, never inside a worktree.

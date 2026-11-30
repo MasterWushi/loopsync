@@ -65,6 +65,19 @@ describe("clean", () => {
     expect(await readFile(join(repo, "README.md"), "utf8")).toBe("base\n");
   });
 
+  it("deletes the run's saved worker refs and keeps other runs' refs", async () => {
+    const { repo, runId } = await setupRun();
+    await git(repo, ["update-ref", `refs/loopsync/${runId}/T1/a1`, "HEAD"]);
+    await git(repo, ["update-ref", `refs/loopsync/${runId}/T2/a2`, "HEAD"]);
+    await git(repo, ["update-ref", `refs/loopsync/${runId}-2/T1/a1`, "HEAD"]);
+
+    const result = await cleanAction.handler({ runId }, { repoRoot: repo });
+
+    expect(result.removed).toContain(`saved worker refs refs/loopsync/${runId}/* (2)`);
+    const refs = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/loopsync/"]);
+    expect(refs.trim()).toBe(`refs/loopsync/${runId}-2/T1/a1`);
+  });
+
   it("snapshots run state to telemetry and never deletes the telemetry directory", async () => {
     const { repo, runId } = await setupRun();
     const runDir = runDirectory(repo, runId);
