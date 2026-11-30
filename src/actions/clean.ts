@@ -2,6 +2,7 @@ import { access, cp, mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { actionTelemetryContext, defineAction } from "./define-action.js";
+import { resolveBaseBranch } from "../git/base-branch.js";
 import { gitOutput, isAncestorRef, refExists } from "../git/drift.js";
 import { removeWorktree } from "../git/worktree.js";
 import { readRunState, runDirectory, type RunState } from "../state/store.js";
@@ -179,7 +180,16 @@ export async function cleanRun(
     warnings.push(`Worktree ${worktreePath} is already removed.`);
   }
 
-  const baseBranch = state?.baseBranch;
+  let baseBranch = state?.baseBranch;
+  if (baseBranch) {
+    try {
+      // Old runs started from a SHA store the SHA as baseBranch; resolve it to a branch.
+      baseBranch = (await resolveBaseBranch(repoRoot, baseBranch)).branch;
+    } catch (error) {
+      warnings.push(error instanceof Error ? error.message : String(error));
+      baseBranch = undefined;
+    }
+  }
   const branchRef = `refs/heads/${branch}`;
   if (branch === baseBranch || !branch.startsWith("loopsync/")) {
     kept.push(`Branch ${branch} is not a run branch; kept it.`);

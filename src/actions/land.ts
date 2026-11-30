@@ -6,13 +6,16 @@ import { actionTelemetryContext, defineAction } from "./define-action.js";
 import { emitEvent, emitOutcome } from "../telemetry/index.js";
 import { runVerify } from "./verify.js";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
+import { resolveBaseBranch } from "../git/base-branch.js";
 import { currentHeadSha, gitOutput, isAncestorRef, refExists } from "../git/drift.js";
 import { labelJudgeEvals } from "../verify/judge.js";
 import {
   findPassingReceipt,
   readRunState,
+  readTasks,
   writeRunState,
   type RunState,
+  type TasksJson,
 } from "../state/store.js";
 
 export const landReviewInputSchema = z
@@ -28,8 +31,35 @@ export const landInputSchema = z
     runId: z.string().min(1),
     review: landReviewInputSchema,
     keep: z.boolean().optional(),
+    allowIncompleteTasks: z
+      .boolean()
+      .describe("Land even when tasks.json has failed, blocked, pending, or in_progress tasks.")
+      .optional(),
   })
   .strict();
+
+const INCOMPLETE_TASK_STATUSES = new Set(["failed", "blocked", "pending", "in_progress"]);
+
+interface IncompleteTask {
+  id: string;
+  status: string;
+}
+
+/** Tasks that block land. A missing tasks.json blocks nothing. */
+async function incompleteTasks(repoRoot: string, runId: string): Promise<IncompleteTask[]> {
+  let tasks: TasksJson;
+  try {
+    tasks = await readTasks(repoRoot, runId);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return [];
+    }
+    throw new LandGateError(`Could not read tasks.json for run ${runId}: ${errorMessage(error)}`);
+  }
+  return tasks.tasks
+    .filter((task) => INCOMPLETE_TASK_STATUSES.has(task.status))
+    .map((task) => ({ id: task.id, status: task.status }));
+}
 
 export class LandGateError extends Error {
   readonly exitCode = 1;
@@ -152,10 +182,27 @@ export const landAction = defineAction({
     const repoRoot = ctx.repoRoot;
     const runId = input.runId;
     const state = await readRunState(repoRoot, runId);
+    const incomplete = await incompleteTasks(repoRoot, runId);
+    const allowIncompleteTasks = input.allowIncompleteTasks === true;
+    if (incomplete.length > 0 && !allowIncompleteTasks) {
+      throw new LandGateError(
+        `Run ${runId} has incomplete tasks: ` +
+          incomplete.map((task) => `${task.id} (${task.status})`).join(", ") +
+          ". Finish or skip them, or pass allowIncompleteTasks: true " +
+          "(CLI --allow-incomplete-tasks) to land anyway. Nothing was landed."
+      );
+    }
     const worktreePath = await assertRunWorktree(repoRoot, runId, state);
-    const target = state.baseBranch.replace(/^origin\//, "");
-    if (!target || target === "HEAD") {
+    const rawBase = state.baseBranch.replace(/^origin\//, "");
+    if (!rawBase || rawBase === "HEAD") {
       throw new LandGateError(`Run ${runId} has no usable base branch in state.json`);
+    }
+    let target: string;
+    try {
+      // Old runs started from a SHA store the SHA as baseBranch; land needs a branch.
+      target = (await resolveBaseBranch(repoRoot, rawBase)).branch;
+    } catch (error) {
+      throw new LandGateError(`Run ${runId}: ${errorMessage(error)}`);
     }
     if (!(await refExists(repoRoot, `refs/heads/${target}`))) {
       throw new LandGateError(
@@ -297,6 +344,9 @@ export const landAction = defineAction({
       baseBranch: target,
       rebased,
       ...(verify ? { verifyPassed: verify.passed } : {}),
+      ...(allowIncompleteTasks
+        ? { allowIncompleteTasks: true, incompleteTasks: incomplete.map((task) => task.id) }
+        : {}),
     });
 
     // A successful land means a human accepted the run: label the Tier 3 record.

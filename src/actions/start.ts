@@ -5,6 +5,7 @@ import { z } from "zod";
 import { defineAction } from "./define-action.js";
 import { syncRepoFiles } from "./repo-sync.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
+import { resolveBaseBranch } from "../git/base-branch.js";
 import { resolveDefaultBranch } from "../git/default-branch.js";
 import { gitOutput, isAncestorRef, refExists } from "../git/drift.js";
 import {
@@ -19,8 +20,10 @@ import { missingBundledSkills, missingBundledSkillsWarning } from "../harnesses/
 import {
   executionPath,
   runDirectory,
+  runStateSchema,
   writeExecutionMd,
   writeFileAtomic,
+  writeJsonAtomic,
   writeRunState,
   writeTasks,
   type RunState,
@@ -53,6 +56,8 @@ export interface StartResult {
   issue?: { number: number; title: string; url: string; labels: string[] };
   branch: string;
   baseBranch: string;
+  /** The original base when it was a commit SHA; baseBranch is then a branch containing it. */
+  baseRef?: string;
   baseSha: string;
   worktreePath: string;
   specPath: string;
@@ -278,11 +283,20 @@ export const startAction = defineAction({
       issue = await fetchIssue(repoRoot, input.issue);
     }
 
-    const baseBranch = (
+    const requestedBase = (
       input.base ??
       (issueDefaultBranch ??
         (await resolveDefaultBranch(repoRoot, loadedConfig?.project.defaultBranch)))
     ).replace(/^origin\//, "");
+    // A commit SHA as base: record a local branch that contains it, so land and clean
+    // have a branch to merge into. The worktree still starts from the SHA itself.
+    const resolvedBase = await resolveBaseBranch(
+      repoRoot,
+      requestedBase,
+      loadedConfig?.project.defaultBranch ?? null
+    );
+    const baseBranch = resolvedBase.branch;
+    const baseRef = resolvedBase.baseRef;
     const warnings: string[] = [];
     // Repo-owned loopsync files move forward with the installed version, but only in
     // a clean checkout of the base branch so no user work is mixed into the commit.
@@ -293,7 +307,9 @@ export const startAction = defineAction({
       warnings.push(`Could not check loopsync files in this repo: ${errorMessage(error)}`);
     }
     const branchName = issue ? `loopsync/issue-${issue.number}` : `loopsync/${runId}`;
-    const basePlan = await resolveBaseRef(repoRoot, baseBranch);
+    const basePlan = baseRef
+      ? { ref: baseRef, warnings: [] as string[] }
+      : await resolveBaseRef(repoRoot, baseBranch);
     const worktree = await createWorktree(repoRoot, branchName, basePlan.ref, runId);
     await setupWorktree(repoRoot, worktree.path, config, await detectProject(repoRoot), {
       logDir: join(runDirectory(repoRoot, runId), "logs"),
@@ -372,6 +388,10 @@ export const startAction = defineAction({
       updatedAt: now,
     };
     const stateFile = await writeRunState(repoRoot, runId, state);
+    if (baseRef) {
+      // Keep the original SHA next to the resolved branch name.
+      await writeJsonAtomic(stateFile, { ...runStateSchema.parse(state), baseRef });
+    }
 
     // Start never writes into the user's checkout. Missing skills are only an advisory.
     warnings.push(...basePlan.warnings);
@@ -399,6 +419,7 @@ export const startAction = defineAction({
         : {}),
       branch: worktree.branch,
       baseBranch,
+      ...(baseRef ? { baseRef } : {}),
       baseSha: worktree.baseSha,
       worktreePath: worktree.path,
       specPath,

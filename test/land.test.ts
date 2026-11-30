@@ -1,10 +1,20 @@
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { landAction } from "../src/actions/land.js";
+import { LandGateError, landAction } from "../src/actions/land.js";
 import { startAction } from "../src/actions/start.js";
 import { verifyAction } from "../src/actions/verify.js";
-import { readRunState, runDirectory } from "../src/state/store.js";
+import {
+  readRunState,
+  readTasks,
+  runDirectory,
+  tasksPath,
+  writeRunState,
+  writeTasks,
+  type TasksJson,
+} from "../src/state/store.js";
+
+type TaskStatus = TasksJson["tasks"][number]["status"];
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
 
 const REVIEW = { passed: true, reviewer: "alice", summary: "Looks good" };
@@ -40,7 +50,28 @@ describe("land", () => {
     await removeTempDir(dir);
   });
 
-  async function setupRun(guards?: Record<string, unknown>): Promise<Fixture> {
+  async function setTaskStatuses(
+    repo: string,
+    runId: string,
+    statuses: Record<string, TaskStatus>
+  ): Promise<void> {
+    const tasks = await readTasks(repo, runId);
+    const ids = new Set(Object.keys(statuses));
+    const kept = tasks.tasks.filter((task) => ids.has(task.id));
+    const template = tasks.tasks[0]!;
+    await writeTasks(repo, runId, {
+      ...tasks,
+      tasks: Object.entries(statuses).map(([id, status]) => ({
+        ...(kept.find((task) => task.id === id) ?? { ...template, id, title: `Task ${id}` }),
+        status,
+      })),
+    });
+  }
+
+  async function setupRun(
+    guards?: Record<string, unknown>,
+    options: { base?: "sha"; tasks?: Record<string, TaskStatus> } = {}
+  ): Promise<Fixture> {
     const repo = join(dir, "repo");
     await initRepo(repo);
     await git(repo, ["config", "user.name", "loopsync-test"]);
@@ -58,10 +89,12 @@ describe("land", () => {
     );
     await git(repo, ["add", "-A"]);
     await gitCommit(repo, "base");
+    const headSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
     const started = await startAction.handler(
-      { prompt: "Land me", title: "Land me" },
+      { prompt: "Land me", title: "Land me", ...(options.base === "sha" ? { base: headSha } : {}) },
       { repoRoot: repo }
     );
+    await setTaskStatuses(repo, started.runId, options.tasks ?? { T1: "completed" });
     return {
       repo,
       runId: started.runId,
@@ -318,5 +351,123 @@ describe("land", () => {
     expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(baseSha);
     expect(await readFile(join(repo, "README.md"), "utf8")).toBe("local edit\n");
     expect((await readRunState(repo, runId)).status).not.toBe("landed");
+  });
+
+  it("rejects a run with failed, blocked, pending, or in_progress tasks", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun(undefined, {
+      tasks: {
+        T1: "completed",
+        T2: "failed",
+        T3: "blocked",
+        T4: "pending",
+        T5: "in_progress",
+        T6: "skipped",
+      },
+    });
+    await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+
+    const error = await landAction
+      .handler({ runId, review: REVIEW }, { repoRoot: repo })
+      .then(() => null, (caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(LandGateError);
+    const message = (error as Error).message;
+    expect(message).toContain("T2 (failed)");
+    expect(message).toContain("T3 (blocked)");
+    expect(message).toContain("T4 (pending)");
+    expect(message).toContain("T5 (in_progress)");
+    expect(message).not.toContain("T1");
+    expect(message).not.toContain("T6");
+    expect(message).toContain("allowIncompleteTasks");
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(baseSha);
+    expect((await readRunState(repo, runId)).status).not.toBe("landed");
+  });
+
+  it("lands incomplete tasks with allowIncompleteTasks and records it in telemetry", async () => {
+    const { repo, runId, worktreePath } = await setupRun(undefined, {
+      tasks: { T1: "completed", T2: "failed" },
+    });
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+
+    const result = await landAction.handler(
+      { runId, review: REVIEW, allowIncompleteTasks: true },
+      { repoRoot: repo }
+    );
+
+    expect(result.landedSha).toBe(runSha);
+    const events = (
+      await readFile(join(repo, ".loopsync", "telemetry", runId, "events.jsonl"), "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.find((record) => record.kind === "land")).toMatchObject({
+      allowIncompleteTasks: true,
+      incompleteTasks: ["T2"],
+    });
+  });
+
+  it("lands when tasks.json is missing", async () => {
+    const { repo, runId, worktreePath } = await setupRun();
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    await rm(tasksPath(repo, runId));
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(result.landedSha).toBe(runSha);
+  });
+
+  it("starts from a SHA base with a branch name and lands into that branch", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun(undefined, { base: "sha" });
+    const stateJson = JSON.parse(
+      await readFile(join(runDirectory(repo, runId), "state.json"), "utf8")
+    ) as Record<string, unknown>;
+    expect(stateJson.baseBranch).toBe("main");
+    expect(stateJson.baseRef).toBe(baseSha);
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(result.target).toBe("main");
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(runSha);
+  });
+
+  it("lands an old run whose state stores a SHA as baseBranch", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun();
+    const state = await readRunState(repo, runId);
+    await writeRunState(repo, runId, { ...state, baseBranch: baseSha });
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(result.target).toBe("main");
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(runSha);
+    await expect(git(repo, ["rev-parse", "--verify", "refs/heads/loopsync/task-land-me"])).rejects.toThrow();
+  });
+
+  it("fails start with a clear error when no local branch contains the SHA", async () => {
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await git(repo, ["config", "user.name", "loopsync-test"]);
+    await git(repo, ["config", "user.email", "loopsync@example.test"]);
+    await writeFixture(repo, "README.md", "base\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    await git(repo, ["checkout", "-b", "side"]);
+    await writeFixture(repo, "side.txt", "side\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "side");
+    const sideSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    await git(repo, ["checkout", "main"]);
+    await git(repo, ["branch", "-D", "side"]);
+
+    await expect(
+      startAction.handler({ prompt: "Orphan", title: "Orphan", base: sideSha }, { repoRoot: repo })
+    ).rejects.toThrow(/no local branch contains it/);
   });
 });

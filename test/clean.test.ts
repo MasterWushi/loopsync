@@ -167,4 +167,51 @@ describe("clean", () => {
     expect(await readFile(join(repo, "README.md"), "utf8")).toBe("base\n");
     expect((await readRunState(repo, runId)).status).toBe("initialized");
   });
+
+  async function setupShaRun(): Promise<Fixture & { baseSha: string }> {
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await git(repo, ["config", "user.name", "loopsync-test"]);
+    await git(repo, ["config", "user.email", "loopsync@example.test"]);
+    await writeFixture(repo, "README.md", "base\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    const baseSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    const started = await startAction.handler(
+      { prompt: "Clean sha", title: "Clean sha", base: baseSha },
+      { repoRoot: repo }
+    );
+    await writeFixture(started.worktreePath, "feature.txt", "feature\n");
+    await git(started.worktreePath, ["add", "-A"]);
+    await gitCommit(started.worktreePath, "run work");
+    await git(repo, ["merge", "--ff-only", started.branch]);
+    return {
+      repo,
+      runId: started.runId,
+      worktreePath: started.worktreePath,
+      branch: started.branch,
+      baseSha,
+    };
+  }
+
+  it("cleans a merged run started from a SHA as merged", async () => {
+    const { repo, runId, branch } = await setupShaRun();
+    expect((await readRunState(repo, runId)).baseBranch).toBe("main");
+
+    const result = await cleanAction.handler({ runId }, { repoRoot: repo });
+
+    expect(result.removed).toContain(`branch ${branch}`);
+    await expect(git(repo, ["rev-parse", "--verify", `refs/heads/${branch}`])).rejects.toThrow();
+  });
+
+  it("resolves an old run's SHA baseBranch and cleans the merged branch", async () => {
+    const { repo, runId, branch, baseSha } = await setupShaRun();
+    const state = await readRunState(repo, runId);
+    await writeRunState(repo, runId, { ...state, baseBranch: baseSha });
+
+    const result = await cleanAction.handler({ runId }, { repoRoot: repo });
+
+    expect(result.removed).toContain(`branch ${branch}`);
+    await expect(git(repo, ["rev-parse", "--verify", `refs/heads/${branch}`])).rejects.toThrow();
+  });
 });
