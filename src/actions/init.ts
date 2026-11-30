@@ -233,15 +233,41 @@ function renderLoopsyncJson(defaultBranch: string, checks: Tier1Check[]): string
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+/** Return the subset of `paths` that the repo's ignore rules match (e.g. `.claude/`). */
+async function ignoredPaths(repoRoot: string, paths: string[]): Promise<string[]> {
+  try {
+    return (await gitOutput(repoRoot, ["check-ignore", "--", ...paths]))
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+  } catch (error) {
+    // Exit 1: none of the paths is ignored.
+    if ((error as { code?: unknown }).code === 1) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 /**
  * Commit exactly the paths init wrote. Never `git add -A`; `--only` keeps any
- * unrelated pre-staged changes out of the commit (they stay staged).
+ * unrelated pre-staged changes out of the commit (they stay staged). The paths are
+ * explicit init output, so `git add -f` tracks them even under a broad ignore rule
+ * like `.claude/`; each forced path is reported as a warning.
  */
-async function commitInitFiles(repoRoot: string, paths: string[]): Promise<InitCommitResult> {
+async function commitInitFiles(
+  repoRoot: string,
+  paths: string[],
+  warnings: string[],
+): Promise<InitCommitResult> {
   if (paths.length === 0) {
     return { committed: false, sha: null, paths: [] };
   }
-  await gitOutput(repoRoot, ["add", "--", ...paths]);
+  const ignored = await ignoredPaths(repoRoot, paths);
+  for (const path of ignored) {
+    warnings.push(`${path} is ignored by .gitignore; init committed it with \`git add -f\`.`);
+  }
+  await gitOutput(repoRoot, ["add", "-f", "--", ...paths]);
   try {
     await gitOutput(repoRoot, ["diff", "--cached", "--quiet", "--", ...paths]);
     // Exit 0: the written files match HEAD, so there is nothing to commit.
@@ -364,7 +390,7 @@ export const initAction = defineAction({
       .filter((file) => file.status !== "skipped")
       .map((file) => file.path);
     if (wantCommit) {
-      result.commit = await commitInitFiles(ctx.repoRoot, writtenPaths);
+      result.commit = await commitInitFiles(ctx.repoRoot, writtenPaths, result.warnings);
     }
     if (wantVerify) {
       const stepCtx: ActionContext = { repoRoot: ctx.repoRoot, signal: ctx.signal };

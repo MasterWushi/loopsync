@@ -283,6 +283,25 @@ describe("init action", () => {
       expect(result.markdown).toContain("Verify: PASS");
     });
 
+    it("--ready commits generated files under an ignored .claude/ directory", async () => {
+      await seedRepo();
+      await writeFixture(dir, ".gitignore", ".claude/\n.loopsync/\n");
+      await git(dir, ["add", ".gitignore"]);
+      await gitCommit(dir, "ignore .claude");
+
+      const result = await initAction.handler({ ready: true }, { repoRoot: dir });
+
+      expect(result.commit?.committed).toBe(true);
+      const paths = await committedPaths();
+      for (const name of BUNDLED_SKILL_NAMES) {
+        expect(paths.some((p) => p.startsWith(`.claude/skills/${name}`))).toBe(true);
+      }
+      expect(result.warnings.some((w) => w.startsWith(".claude/skills/"))).toBe(true);
+      expect(result.markdown).toContain("git add -f");
+      expect(result.passed).toBe(true);
+      expect(await git(dir, ["status", "--porcelain"])).toBe("");
+    });
+
     it("--ready passes the protected-path guard for files init wrote", async () => {
       await seedRepo();
       await addOrigin();
