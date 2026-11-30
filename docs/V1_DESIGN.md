@@ -154,3 +154,25 @@ dependency cycles, writes atomically, and re-renders `EXECUTION.md`.
   [--max-task-wall-clock-sec] [--max-run-wall-clock-sec]` — change the run budget.
 - CLI list flags split on commas: `--owned-paths a,b` and `--owned-paths ""` (clears). MCP
   clients pass arrays directly.
+
+## 10. Harness isolation from user settings
+
+A headless worker must not run with the developer's personal CLI setup: user MCP servers, hooks,
+plugins, output styles, and global instruction files can change behavior and cost. The config field
+`harness.inheritUserSettings` (default `false`) controls this. Each harness applies the strongest
+isolation its CLI supports.
+
+| Harness | Added when `inheritUserSettings` is `false` | Still inherited |
+| :--- | :--- | :--- |
+| Claude Code 2.1.332 | `--setting-sources project,local` skips the user settings source (MCP servers, hooks, output style, `~/.claude/CLAUDE.md`); `--strict-mcp-config` keeps only the `--mcp-config` loopsync server | Managed/policy settings and plugins |
+| Codex CLI 0.172.0 | `exec --ignore-user-config` skips `$CODEX_HOME/config.toml` (user MCP servers and profiles); `--ignore-rules` skips user and project `.rules` files. Auth still uses `CODEX_HOME` | Global `$CODEX_HOME/AGENTS.md` (no flag; relocating `CODEX_HOME` breaks auth) |
+| Pi | `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-mcp`. Plan mode still uses `--tools read`, a built-in tool, so it needs no extension | `~/.pi/agent/settings.json` |
+| OpenCode 2.4.3 | Env `OPENCODE_DISABLE_CLAUDE_CODE=1` stops it reading `~/.claude/CLAUDE.md`, Claude skills, and the Claude Code prompt. `opencode run` has no isolation flags | Global `~/.config/opencode` config (MCP servers, agents, AGENTS.md); moving config dirs risks auth |
+
+- Do not use Claude Code `--bare`: it disables OAuth/keychain auth and only accepts
+  `ANTHROPIC_API_KEY`. Do not use `--safe-mode`: it drops the loopsync `--mcp-config` server and
+  keeps the user output style.
+- `inheritUserSettings: true` restores the exact pre-isolation argv, for debugging or for users who
+  deliberately configure a CLI globally.
+- `wave --dry-run` prints the real argv and, for OpenCode, the extra spawn env, so the applied
+  isolation is visible without starting a model.

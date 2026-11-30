@@ -1,6 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  DEFAULT_LOOPSYNC_CONFIG,
+  loopsyncConfigSchema,
+} from "../src/adapters/detector.js";
 import { buildClaudeArgv, writeClaudeMcpConfig } from "../src/harnesses/claude.js";
 import { buildCodexArgv } from "../src/harnesses/codex.js";
 import { getHarness } from "../src/harnesses/index.js";
@@ -32,6 +36,9 @@ describe("harness launchers", () => {
       "do the task",
       "--mcp-config",
       "/tmp/loopsync-mcp.json",
+      "--setting-sources",
+      "project,local",
+      "--strict-mcp-config",
       "--permission-mode",
       "dontAsk",
       "--output-format",
@@ -56,6 +63,8 @@ describe("harness launchers", () => {
   it("builds Codex argv for writing and planning", () => {
     expect(buildCodexArgv({ prompt: "do it", cwd: dir })).toEqual([
       "exec",
+      "--ignore-user-config",
+      "--ignore-rules",
       "--sandbox",
       "workspace-write",
       "--json",
@@ -63,6 +72,8 @@ describe("harness launchers", () => {
     ]);
     expect(buildCodexArgv({ prompt: "plan it", cwd: dir, planning: true })).toEqual([
       "exec",
+      "--ignore-user-config",
+      "--ignore-rules",
       "--sandbox",
       "read-only",
       "--json",
@@ -76,6 +87,12 @@ describe("harness launchers", () => {
       "--mode",
       "json",
       "--no-session",
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-context-files",
+      "--no-mcp",
       "do it",
     ]);
     expect(buildPiArgv({ prompt: "plan it", mode: "plan", model: "anthropic/claude" })).toEqual([
@@ -83,6 +100,12 @@ describe("harness launchers", () => {
       "--mode",
       "json",
       "--no-session",
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-context-files",
+      "--no-mcp",
       "--model",
       "anthropic/claude",
       "--tools",
@@ -143,5 +166,100 @@ describe("claude worker permissions", () => {
     const { args } = getHarness("claude").buildArgv({ ...base, mode: "plan" });
     expect(args).not.toContain("--allowedTools");
     expect(args[args.indexOf("--permission-mode") + 1]).toBe("plan");
+  });
+});
+
+describe("harness isolation from user settings", () => {
+  const base = {
+    cwd: "/repo/.loopsync/worktrees/r--T1",
+    prompt: "p",
+    mode: "work" as const,
+    timeoutSec: 60,
+    mcpConfigDir: "/tmp/mcp",
+    logPath: "/tmp/log",
+  };
+
+  it("defaults harness.inheritUserSettings to false", () => {
+    expect(loopsyncConfigSchema.parse({}).harness.inheritUserSettings).toBe(false);
+    expect(DEFAULT_LOOPSYNC_CONFIG.harness.inheritUserSettings).toBe(false);
+  });
+
+  it("isolates Claude Code and keeps the loopsync MCP config", () => {
+    const { args } = getHarness("claude").buildArgv(base);
+    expect(args).toContain("--mcp-config");
+    expect(args).toContain("--strict-mcp-config");
+    const sourceIndex = args.indexOf("--setting-sources");
+    expect(sourceIndex).toBeGreaterThanOrEqual(0);
+    expect(args[sourceIndex + 1]).toBe("project,local");
+  });
+
+  it("keeps the legacy Claude Code argv when inheritUserSettings is true", () => {
+    const argv = buildClaudeArgv({
+      prompt: "p",
+      cwd: base.cwd,
+      mcpConfigPath: "/m/loopsync-mcp.json",
+      maxTurns: 3,
+      maxBudgetUsd: 1,
+      inheritUserSettings: true,
+    });
+    expect(argv).toEqual([
+      "-p",
+      "p",
+      "--mcp-config",
+      "/m/loopsync-mcp.json",
+      "--permission-mode",
+      "dontAsk",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--max-turns",
+      "3",
+      "--max-budget-usd",
+      "1",
+    ]);
+  });
+
+  it("isolates Codex and drops the flags when inheritUserSettings is true", () => {
+    const isolated = getHarness("codex").buildArgv(base).args;
+    expect(isolated).toContain("--ignore-user-config");
+    expect(isolated).toContain("--ignore-rules");
+    expect(isolated[0]).toBe("exec");
+    const inherited = buildCodexArgv({
+      prompt: "p",
+      cwd: base.cwd,
+      inheritUserSettings: true,
+    });
+    expect(inherited).toEqual(["exec", "--sandbox", "workspace-write", "--json", "p"]);
+  });
+
+  it("isolates Pi and drops the flags when inheritUserSettings is true", () => {
+    const isolated = getHarness("pi").buildArgv(base).args;
+    for (const flag of [
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-context-files",
+      "--no-mcp",
+    ]) {
+      expect(isolated).toContain(flag);
+    }
+    const inherited = buildPiArgv({
+      prompt: "p",
+      mode: "work",
+      inheritUserSettings: true,
+    });
+    expect(inherited).toEqual(["-p", "--mode", "json", "--no-session", "p"]);
+  });
+
+  it("isolates OpenCode with an env var and drops it when inheritUserSettings is true", () => {
+    const isolated = getHarness("opencode").buildArgv(base);
+    expect(isolated.args).toEqual(["run", "--format", "json", "p"]);
+    expect(isolated.env).toEqual({ OPENCODE_DISABLE_CLAUDE_CODE: "1" });
+    const inherited = getHarness("opencode").buildArgv({
+      ...base,
+      inheritUserSettings: true,
+    });
+    expect(inherited.env).toBeUndefined();
   });
 });

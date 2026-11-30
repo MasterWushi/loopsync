@@ -15,6 +15,7 @@ export interface ClaudeLaunchOptions {
   maxBudgetUsd?: number;
   permissionMode?: string;
   allowedTools?: readonly string[];
+  inheritUserSettings?: boolean;
 }
 
 export interface ClaudeMcpConfigOptions {
@@ -78,13 +79,31 @@ export async function writeClaudeMcpConfig(
   return { path, directory };
 }
 
-/** Exact argv for `claude -p ...`; exported so tests never need to spawn Claude. */
+/**
+ * Exact argv for `claude -p ...`; exported so tests never need to spawn Claude.
+ *
+ * Isolation from the user's personal Claude Code settings (verified with Claude Code 2.1.332).
+ *
+ * Can isolate:
+ * - `--setting-sources project,local` skips the user settings source, so the user's
+ *   `~/.claude/settings.json`, MCP servers, hooks, custom output style, and `~/.claude/CLAUDE.md`
+ *   are not loaded.
+ * - `--strict-mcp-config` makes only the servers in `--mcp-config` (the loopsync server) load.
+ *
+ * Cannot isolate: managed/policy settings and plugins still appear.
+ *
+ * Do not use `--bare`: it disables OAuth/keychain auth and only accepts ANTHROPIC_API_KEY.
+ * Do not use `--safe-mode`: it also drops the `--mcp-config` loopsync server and kept the
+ * user's output style in a real test.
+ */
 export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
+  const isolate = options.inheritUserSettings !== true;
   return [
     "-p",
     options.prompt,
     "--mcp-config",
     options.mcpConfigPath,
+    ...(isolate ? ["--setting-sources", "project,local", "--strict-mcp-config"] : []),
     "--permission-mode",
     options.permissionMode ?? "dontAsk",
     "--output-format",
@@ -137,6 +156,7 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
       maxTurns: options.maxTurns,
       maxBudgetUsd: options.maxBudgetUsd,
       permissionMode: options.mode === "plan" ? "plan" : "dontAsk",
+      inheritUserSettings: options.inheritUserSettings,
       ...(options.mode === "plan" ? {} : { allowedTools: CLAUDE_WORKER_ALLOWED_TOOLS }),
     }),
   };

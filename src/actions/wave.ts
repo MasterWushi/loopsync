@@ -59,7 +59,7 @@ export interface WavePlanEntry {
   title: string;
   worktreePath: string;
   branch: string;
-  argv: { cmd: string; args: string[] };
+  argv: { cmd: string; args: string[]; env?: Record<string, string> };
 }
 
 export interface WaveVerifySummary {
@@ -421,6 +421,7 @@ async function launchWorker(
       timeoutSec: options.timeoutSec,
       mcpConfigDir: options.mcpConfigDir,
       logPath: entry.logPath,
+      inheritUserSettings: options.config.harness.inheritUserSettings,
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
@@ -786,6 +787,7 @@ export async function executeWave(
         timeoutSec,
         mcpConfigDir,
         logPath: entry.logPath,
+        inheritUserSettings: config.harness.inheritUserSettings,
       });
       plan.push({
         taskId: entry.task.id,

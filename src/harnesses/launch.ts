@@ -27,7 +27,7 @@ export async function launchHarness(
   return new Promise<HarnessResult>((resolve, reject) => {
     const child = spawn(command.cmd, command.args, {
       cwd: options.cwd,
-      env: process.env,
+      env: command.env ? { ...process.env, ...command.env } : process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const chunks: string[] = [];
