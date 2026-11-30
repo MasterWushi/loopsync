@@ -29,6 +29,9 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
 | `loopsync task list` / `add` / `set` / `retry` / `budget` | List, add, edit, retry, or budget a run's `tasks.json` |
 
+`loopsync init` also installs the four bundled agent skills into `.agents/skills/` and mirrors
+them into `.claude/skills/` as relative symlinks. Commit them so worktree workers can load them.
+
 ## Loops
 
 Commit a `LOOPS.md` file. Each `## <name>` section has a fenced `yaml` block and free Markdown

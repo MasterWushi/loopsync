@@ -29,7 +29,7 @@ src/git/          drift (merge-tree), worktree lifecycle, gh wrapper
 src/verify/       Tier 1 runner, loud truncation, failure hashing; tier2.ts (preview),
                   judge.ts (Tier 3), extractor.ts + chat-completion.ts (System 1 calls)
 src/guards/       circuit breakers, protected-path diff guard, secret redactor
-src/harnesses/    Claude Code, Codex, Pi, OpenCode launchers; tool-pruner.ts
+src/harnesses/    Claude Code, Codex, Pi, OpenCode launchers; tool-pruner.ts, skills.ts
 src/state/        .loopsync/runs/<id>/ state, tasks.json, receipts, EXECUTION.md render
 test/             vitest unit + integration tests
 ```
@@ -64,4 +64,6 @@ Keep the repo green: run `npm run typecheck && npm test` after each change.
   `artifacts/tier2/`.
 - `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
+- `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
+  `.claude/skills/`; commit them so worktree workers can load them.
 - `.loopsync/` is always gitignored.

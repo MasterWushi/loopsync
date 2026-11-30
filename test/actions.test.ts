@@ -165,6 +165,9 @@ describe("actions", () => {
     try {
       const result = await startAction.handler({ issue: 42 }, { repoRoot: repo });
       expect(result.runId).toBe("issue-42");
+      expect(result.warnings).toEqual([
+        "Bundled skills missing in .agents/skills: loopsync-spec, loopsync-plan, loopsync-loop, loopsync-review. Run `loopsync init` and commit them so worktree workers can load them.",
+      ]);
       expect(result.branch).toBe("loopsync/issue-42");
       expect(result.baseBranch).toBe("main");
       await access(result.worktreePath);

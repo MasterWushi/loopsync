@@ -10,6 +10,7 @@ import {
   type Tier1Check,
 } from "../adapters/detector.js";
 import { currentBranchName, gitOutput } from "../git/drift.js";
+import { installBundledSkills } from "../harnesses/skills.js";
 import { writeFileAtomic } from "../state/store.js";
 
 export const initInputSchema = z
@@ -234,7 +235,7 @@ function renderLoopsyncJson(defaultBranch: string, checks: Tier1Check[]): string
 export const initAction = defineAction({
   name: "init",
   description:
-    "Scaffold AGENTS.md, CLAUDE.md, and loopsync.json from detected checks and CI workflow hints.",
+    "Scaffold AGENTS.md, CLAUDE.md, loopsync.json, and bundled agent skills from detected checks and CI workflow hints.",
   inputSchema: initInputSchema,
   async handler(input, ctx): Promise<InitResult> {
     const detected = await detectProject(ctx.repoRoot);
@@ -259,6 +260,15 @@ export const initAction = defineAction({
       }
       files.push({ path: target.path, status: existing ? "overwritten" : "created" });
     }
+
+    const skills = await installBundledSkills(ctx.repoRoot, {
+      force: input.force,
+      dryRun: input.dryRun,
+      claude: true,
+    });
+    files.push(...skills.files);
+    warnings.push(...skills.warnings);
+
     if (input.dryRun) {
       warnings.push("Dry run: no files were written.");
     }

@@ -7,6 +7,7 @@ import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../a
 import { assertNotCrossRepoPr, checkAuthAndRepo, fetchIssue } from "../git/github.js";
 import { setupWorktree } from "../git/worktree-setup.js";
 import { createWorktree } from "../git/worktree.js";
+import { missingBundledSkills, missingBundledSkillsWarning } from "../harnesses/skills.js";
 import {
   executionPath,
   runDirectory,
@@ -38,6 +39,12 @@ export interface StartResult {
   tasksPath: string;
   executionPath: string;
   statePath: string;
+  /** Non-fatal advisories, for example bundled skills missing from the repo. */
+  warnings?: string[];
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function extractCriteria(body: string): string[] {
@@ -187,6 +194,17 @@ export const startAction = defineAction({
     };
     const stateFile = await writeRunState(repoRoot, runId, state);
 
+    // Start never writes into the user's checkout. Missing skills are only an advisory.
+    const warnings: string[] = [];
+    try {
+      const missing = await missingBundledSkills(repoRoot);
+      if (missing.length > 0) {
+        warnings.push(missingBundledSkillsWarning(missing));
+      }
+    } catch (error) {
+      warnings.push(`Could not check bundled skills: ${errorMessage(error)}`);
+    }
+
     return {
       runId,
       issue: { number: issue.number, title: issue.title, url: issue.url, labels: issue.labels },
@@ -198,6 +216,7 @@ export const startAction = defineAction({
       tasksPath: tasksFile,
       executionPath: executionPath(repoRoot, runId),
       statePath: stateFile,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   },
 });

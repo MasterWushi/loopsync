@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { initAction } from "../src/actions/init.js";
 import { loopsyncConfigSchema } from "../src/adapters/detector.js";
+import { BUNDLED_SKILL_NAMES } from "../src/harnesses/skills.js";
 import { makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
 
 const PACKAGE_JSON = JSON.stringify({
@@ -61,7 +62,7 @@ describe("init action", () => {
       "echo one",
       "echo two",
     ]);
-    expect(result.files).toEqual([
+    expect(result.files.slice(0, 3)).toEqual([
       { path: "AGENTS.md", status: "created" },
       { path: "CLAUDE.md", status: "created" },
       { path: "loopsync.json", status: "created" },
@@ -123,14 +124,33 @@ describe("init action", () => {
 
     const result = await initAction.handler({ dryRun: true }, { repoRoot: dir });
 
-    expect(result.files.map((file) => file.status)).toEqual([
+    expect(result.files.slice(0, 3).map((file) => file.status)).toEqual([
       "created",
       "created",
       "created",
     ]);
+    expect(result.files.every((file) => file.status === "created")).toBe(true);
     expect(result.warnings).toContain("Dry run: no files were written.");
     for (const name of ["AGENTS.md", "CLAUDE.md", "loopsync.json"]) {
       expect(await fileExists(join(dir, name))).toBe(false);
+    }
+    expect(await fileExists(join(dir, ".agents"))).toBe(false);
+    expect(await fileExists(join(dir, ".claude"))).toBe(false);
+  });
+
+  it("installs bundled skills and lists them in files", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+
+    const result = await initAction.handler({}, { repoRoot: dir });
+
+    const paths = result.files.map((file) => file.path);
+    for (const name of BUNDLED_SKILL_NAMES) {
+      expect(paths).toContain(`.agents/skills/${name}/SKILL.md`);
+      expect(paths).toContain(`.claude/skills/${name}`);
+      expect(
+        await readFile(join(dir, ".agents", "skills", name, "SKILL.md"), "utf8")
+      ).not.toBe("");
+      expect(await fileExists(join(dir, ".claude", "skills", name))).toBe(true);
     }
   });
 
