@@ -27,7 +27,7 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync reviews --run-id <id>` | Fetch unresolved PR review threads (GraphQL) |
 | `loopsync ci --run-id <id> [--rerun-infra]` | Fetch failed CI logs; rerun infra failures once |
 | `loopsync receipt [--sha <sha>] [--wave <n>]` | Show a past verification receipt as a Markdown table |
-| `loopsync preview` | Tier 2: start the preview server, capture ARIA snapshots, screenshots, console errors |
+| `loopsync preview [--update-baseline]` | Tier 2: start the preview server, capture ARIA snapshots, screenshots, console errors; `--update-baseline` writes ARIA baselines |
 | `loopsync judge-report` | Tier 3: compute judge calibration metrics and cutover readiness |
 | `loopsync judge-label --run-id <id> --outcome pass\|fail [--source human\|ci] [--sha <sha>]` | Tier 3: label eval records for calibration |
 | `loopsync baseline [--ref <base>]` | Record existing Tier 1 failures so `verify` subtracts them |
@@ -231,6 +231,10 @@ It can never pass a failing Tier 1 check.
 as `humanPrOutcome: pass` for the landed head; `ci` labels `ciOutcome` as `pass` or `fail` when
 CI is final for the branch head; `judge-label` writes explicit labels, including rejected runs
 that never land. `judge-report` reads `humanPrOutcome ?? ciOutcome` as the calibration label.
+
+`loopsync preview --update-baseline` copies each captured `<slug>.aria.yml` into
+`verification.tier2.baselineDir` (default `.loopsync/baselines/tier2`) and skips ARIA-diff
+warnings for those routes. The baseline directory must resolve inside the repository.
 
 ## Development
 

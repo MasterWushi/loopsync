@@ -1,12 +1,17 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Tier2Config } from "../adapters/detector.js";
 import { redactSecrets } from "../guards/circuit-breaker.js";
 import { logsDir, runDirectory, type Tier2Receipt } from "../state/store.js";
 
 export type Tier2Result = Tier2Receipt;
+
+export interface Tier2RunResult extends Tier2Receipt {
+  /** ARIA baselines written when `updateBaseline` is set. */
+  baselinePaths?: string[];
+}
 export type RuntimeArtifact = Tier2Receipt["artifacts"][number];
 export type Tier2Anomaly = Tier2Receipt["anomalies"][number];
 
@@ -36,6 +41,8 @@ export interface RunTier2Params {
   runId: string;
   worktreePath: string;
   config: Tier2Config;
+  /** Copy captured ARIA snapshots into `config.baselineDir` instead of diffing them. */
+  updateBaseline?: boolean;
   deps?: Partial<Tier2Deps>;
 }
 
@@ -287,6 +294,7 @@ interface CaptureParams {
   capture: Tier2Config["capture"];
   artifactDir: string;
   baselineDir: string;
+  updateBaseline: boolean;
   deps: Tier2Deps;
 }
 
@@ -295,6 +303,7 @@ interface CaptureOutcome {
   reason?: string;
   artifacts: RuntimeArtifact[];
   anomalies: Tier2Anomaly[];
+  baselinePaths: string[];
 }
 
 async function checkPlaywright(
@@ -353,12 +362,19 @@ async function captureWithPlaywright(params: CaptureParams): Promise<CaptureOutc
   const { deps } = params;
   const version = await checkPlaywright(params.binary, params.cwd, deps);
   if (!version.ok) {
-    return { skipped: true, reason: version.reason, artifacts: [], anomalies: [] };
+    return {
+      skipped: true,
+      reason: version.reason,
+      artifacts: [],
+      anomalies: [],
+      baselinePaths: [],
+    };
   }
 
   await mkdir(params.artifactDir, { recursive: true });
   const artifacts: RuntimeArtifact[] = [];
   const anomalies: Tier2Anomaly[] = [];
+  const baselinePaths: string[] = [];
   const sessionArgs = [`-s=${params.session}`];
   let failure: string | undefined;
 
@@ -382,9 +398,16 @@ async function captureWithPlaywright(params: CaptureParams): Promise<CaptureOutc
         const file = join(params.artifactDir, `${slug}.aria.yml`);
         await run([...sessionArgs, "snapshot", `--filename=${file}`], `playwright snapshot ${route}`);
         await recordArtifact(artifacts, route, "aria-snapshot", file);
-        const anomaly = await ariaDiffAnomaly(route, slug, file, params.baselineDir);
-        if (anomaly) {
-          anomalies.push(anomaly);
+        if (params.updateBaseline) {
+          await mkdir(params.baselineDir, { recursive: true });
+          const baselinePath = join(params.baselineDir, `${slug}.aria.yml`);
+          await copyFile(file, baselinePath);
+          baselinePaths.push(baselinePath);
+        } else {
+          const anomaly = await ariaDiffAnomaly(route, slug, file, params.baselineDir);
+          if (anomaly) {
+            anomalies.push(anomaly);
+          }
         }
       }
 
@@ -437,6 +460,7 @@ async function captureWithPlaywright(params: CaptureParams): Promise<CaptureOutc
     ...(failure ? { reason: failure } : {}),
     artifacts,
     anomalies,
+    baselinePaths,
   };
 }
 
@@ -444,12 +468,28 @@ function resolveBaselineDir(repoRoot: string, configured: string): string {
   return isAbsolute(configured) ? configured : resolve(repoRoot, configured);
 }
 
+/** Writing baselines must never escape the repository. */
+function assertBaselineDirInsideRepo(repoRoot: string, baselineDir: string): void {
+  const root = resolve(repoRoot);
+  const relativePath = relative(root, baselineDir);
+  if (
+    relativePath === "" ||
+    relativePath === ".." ||
+    relativePath.startsWith(`..${sep}`) ||
+    isAbsolute(relativePath)
+  ) {
+    throw new Error(
+      `verification.tier2.baselineDir must resolve inside the repository root: ${JSON.stringify(baselineDir)}`
+    );
+  }
+}
+
 /**
  * Tier 2 runtime/visual verification: start the preview server, wait for
  * `readyUrl`, capture routes with `playwright-cli`, then always tear the
  * server's process group down.
  */
-export async function runTier2(params: RunTier2Params): Promise<Tier2Result> {
+export async function runTier2(params: RunTier2Params): Promise<Tier2RunResult> {
   const { repoRoot, runId, worktreePath, config } = params;
   if (!config.previewCmd) {
     throw new Error(
@@ -475,9 +515,13 @@ export async function runTier2(params: RunTier2Params): Promise<Tier2Result> {
   const logPath = join(logsDir(repoRoot, runId), "tier2-preview.log");
   const artifactDir = join(runDirectory(repoRoot, runId), "artifacts", "tier2");
   const baselineDir = resolveBaselineDir(repoRoot, config.baselineDir);
+  if (params.updateBaseline) {
+    assertBaselineDirInsideRepo(repoRoot, baselineDir);
+  }
 
   const artifacts: RuntimeArtifact[] = [];
   const anomalies: Tier2Anomaly[] = [];
+  const baselinePaths: string[] = [];
   let status: Tier2Result["status"] = "passed";
   let reason: string | undefined;
 
@@ -527,10 +571,12 @@ export async function runTier2(params: RunTier2Params): Promise<Tier2Result> {
         capture: config.capture,
         artifactDir,
         baselineDir,
+        updateBaseline: params.updateBaseline === true,
         deps,
       });
       artifacts.push(...outcome.artifacts);
       anomalies.push(...outcome.anomalies);
+      baselinePaths.push(...outcome.baselinePaths);
       if (outcome.skipped) {
         status = "skipped";
         reason = outcome.reason;
@@ -578,5 +624,6 @@ export async function runTier2(params: RunTier2Params): Promise<Tier2Result> {
     durationMs: Math.max(0, deps.now() - startedAt),
     artifacts,
     anomalies,
+    ...(params.updateBaseline ? { baselinePaths } : {}),
   };
 }

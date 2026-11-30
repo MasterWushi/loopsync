@@ -3,7 +3,7 @@ import { defineAction } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
 import { assertInsideWorktree } from "../git/worktree.js";
 import { readRunState, runDirectory, type RunState } from "../state/store.js";
-import { runTier2, type Tier2Result } from "../verify/tier2.js";
+import { runTier2, type Tier2RunResult } from "../verify/tier2.js";
 
 const routesOverrideSchema = z
   .union([z.array(z.string().min(1)).nonempty(), z.string().min(1)])
@@ -17,10 +17,12 @@ export const previewInputSchema = z
     runId: z.string().min(1).optional(),
     /** Overrides `verification.tier2.routes` for this run. */
     routes: routesOverrideSchema.optional(),
+    /** Copy captured ARIA snapshots into `verification.tier2.baselineDir`. */
+    updateBaseline: z.boolean().optional(),
   })
   .strict();
 
-export interface PreviewResult extends Tier2Result {
+export interface PreviewResult extends Tier2RunResult {
   runId: string;
   worktreePath: string;
   passed: boolean;
@@ -29,7 +31,7 @@ export interface PreviewResult extends Tier2Result {
 export const previewAction = defineAction({
   name: "preview",
   description:
-    "Run Tier 2 runtime/visual verification: start the preview server, capture routes with playwright-cli, and record anomalies.",
+    "Run Tier 2 runtime/visual verification: start the preview server, capture routes with playwright-cli, and record anomalies. Use updateBaseline to write ARIA baselines.",
   inputSchema: previewInputSchema,
   async handler(input, ctx): Promise<PreviewResult> {
     const requestedRunId = input.runId ?? ctx.runId;
@@ -72,6 +74,7 @@ export const previewAction = defineAction({
       runId,
       worktreePath,
       config: { ...tier2, routes: input.routes ?? tier2.routes },
+      updateBaseline: input.updateBaseline === true,
     });
 
     return {

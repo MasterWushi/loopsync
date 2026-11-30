@@ -344,6 +344,47 @@ describe("runTier2", () => {
     expect(result.anomalies.some((entry) => entry.severity === "error")).toBe(false);
   });
 
+  it("writes captured ARIA snapshots as baselines instead of diffing them", async () => {
+    await writeFixture(
+      dir,
+      ".loopsync/baselines/tier2/root.aria.yml",
+      "- heading Old\n- button Delete\n"
+    );
+    const child = new FakeChild();
+    const snapshot = "- heading A\n- button Save\n";
+
+    const result = await runTier2({
+      repoRoot: dir,
+      runId: "run-aria-write",
+      worktreePath: dir,
+      config: makeConfig({ capture: ["aria-snapshot"] }),
+      updateBaseline: true,
+      deps: baseDeps(child, { runPlaywright: makePlaywright({ snapshot }) }),
+    });
+
+    expect(result.status).toBe("passed");
+    expect(result.anomalies.some((entry) => entry.source === "aria-diff")).toBe(false);
+    const baselinePath = join(dir, ".loopsync/baselines/tier2/root.aria.yml");
+    expect(result.baselinePaths).toEqual([baselinePath]);
+    expect(await readFile(baselinePath, "utf8")).toBe(snapshot);
+  });
+
+  it("refuses to write baselines outside the repository", async () => {
+    await expect(
+      runTier2({
+        repoRoot: dir,
+        runId: "run-aria-escape",
+        worktreePath: dir,
+        config: makeConfig({
+          capture: ["aria-snapshot"],
+          baselineDir: "../outside-baselines",
+        }),
+        updateBaseline: true,
+        deps: baseDeps(new FakeChild(), { runPlaywright: makePlaywright() }),
+      })
+    ).rejects.toThrow(/inside the repository root/);
+  });
+
   it("turns console error lines into error anomalies and fails", async () => {
     const child = new FakeChild();
     const playwright = makePlaywright({
