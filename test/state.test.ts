@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  displayLogPath,
   executionPath,
   findPassingReceipt,
   readReceipt,
@@ -193,5 +194,14 @@ describe("state store", () => {
     expect(markdown).toContain("| Overall | PASS |");
     expect(markdown).toContain("| typecheck | `npm run typecheck` | 0 | pass |");
     expect(markdown).toContain("Drift | clean");
+  });
+
+  it("never puts absolute local log paths in the receipt markdown", () => {
+    expect(displayLogPath("/home/u/proj/.loopsync/runs/r/logs/test-1.log")).toBe(
+      ".loopsync/runs/r/logs/test-1.log"
+    );
+    expect(displayLogPath("/tmp/typecheck.log")).toBe("typecheck.log");
+    const markdown = renderReceiptMarkdown(makeReceipt("abcdef012345", true));
+    expect(markdown).not.toContain("/tmp/");
   });
 });

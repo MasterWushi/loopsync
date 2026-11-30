@@ -355,6 +355,19 @@ export async function writeExecutionMd(
   return target;
 }
 
+/**
+ * Public-safe log path for PR bodies: keep only the repo-relative `.loopsync/...` part,
+ * so absolute local paths (user name, folder layout) never reach GitHub.
+ */
+export function displayLogPath(fullLogPath: string): string {
+  const normalized = fullLogPath.replaceAll("\\", "/");
+  const index = normalized.lastIndexOf(".loopsync/");
+  if (index >= 0) {
+    return normalized.slice(index);
+  }
+  return normalized.split("/").pop() ?? "";
+}
+
 export function renderReceiptMarkdown(receipt: VerificationReceipt): string {
   const parsed = receiptSchema.parse(receipt);
   const drift =
@@ -383,7 +396,7 @@ export function renderReceiptMarkdown(receipt: VerificationReceipt): string {
     lines.push(
       `| ${markdownCell(check.id)} | \`${markdownCell(check.cmd)}\` | ${check.exitCode} | ` +
         `${check.passed ? "pass" : "fail"} | ${Math.round(check.durationMs)}ms | ` +
-        `${markdownCell(check.failureHash ?? "—")} | \`${markdownCell(check.fullLogPath)}\` |`
+        `${markdownCell(check.failureHash ?? "—")} | \`${markdownCell(displayLogPath(check.fullLogPath))}\` |`
     );
   }
 
