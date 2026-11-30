@@ -90,7 +90,8 @@ loopsync/
 * **Committed (optional):** `AGENTS.md`, `CLAUDE.md`, `INVARIANTS.md`, `loopsync.json` (or `loopsync.yaml`), `LOOPS.md`, `.agents/skills/loopsync-*/SKILL.md`.
 * **Gitignored (`.loopsync/`):**
   * `.loopsync/runs/<run-id>/SPEC.md` — Immutable spec with YAML frontmatter (`run_id`, `issue_number`, `base_sha`, `criteria_ids`) and numbered Acceptance Criteria (`AC-1`, `AC-2`, ...).
-  * `.loopsync/runs/<run-id>/tasks.json` — Authoritative machine state (`runId`, `specSha256`, `baseBranch`, `currentWave`, `budget`, `tasks[]` with `id`, `wave`, `title`, `dependsOn`, `ownedPaths`, `status`, `attempts`, `failureHashes`, `commitSha`).
+  * `.loopsync/runs/<run-id>/tasks.json` — Authoritative machine state (`runId`, `specSha256`, `baseBranch`, `currentWave`, `budget`, `tasks[]` with `id`, `wave`, `title`, optional `subject`, `dependsOn`, `ownedPaths`, `status`, `attempts`, `failureHashes`, `commitSha`). `subject` is a short Conventional Commit subject for the worker commit, for example `fix(verify): kill tier1 process group on timeout`. Old `tasks.json` files without it still parse.
+  * **Worker commit message** (`buildWorkerCommitMessage`, `src/git/commit-message.ts`). `wave` commits each worker's changes with a one-line Conventional Commit subject of at most 72 characters, truncated at a word boundary. The subject is `subject` when set. Otherwise, if `title` already starts with a Conventional prefix (`type: ` or `type(scope)!: `, type one of `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `build`, `ci`, `style`, `revert`), the subject is the title. Otherwise it is `<type>: <title>`, where type is `fix` when the title starts with `fix`, `review fix`, or `bug`, `docs` for `doc`/`docs`, `test` for `test`/`tests` (case-insensitive), and else `feat`. The body is the full task title, then the trailers `Loopsync-Run: <runId>`, `Loopsync-Task: <taskId>`, and `Loopsync-Attempt: <n>`.
   * `.loopsync/runs/<run-id>/EXECUTION.md` — Human-readable projection rendered from `tasks.json`.
   * `.loopsync/runs/<run-id>/receipts/<sha>.json` — Verification receipt binding commit SHA to drift status, Tier 1 exit codes, and log paths.
   * `.loopsync/runs/<run-id>/logs/` — Full raw disk spillover logs.
@@ -600,7 +601,7 @@ Execute these steps in order. After each step, run `npm run typecheck` and `npm 
 
 ### Step 2: Implement Circuit Breakers & Guards (`src/guards/circuit-breaker.ts`)
 1. **3x Identical Failure-Hash Abort:** Given a task's `failureHashes[]` and a new `failureHash`, return `{ abort: true, reason }` if the last 3 hashes match.
-2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified or if `maxDiffFiles` / `maxDiffLines` is exceeded.
+2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified or if `maxDiffFiles` / `maxDiffLines` is exceeded. When `land` rebases the run branch onto a moved base, it computes the new merge base (`git merge-base <target> HEAD` in the worktree), writes it as the run's `baseSha` in `state.json`, and re-verifies with that `baseSha`, so the guard counts only the run's own changes.
 3. **Secret Redactor:** Compile regexes for common tokens (`ghp_`, `gho_`, `sk-`, `AKIA`, `Bearer ` high-entropy strings) and expose `redactSecrets(text: string): string` used before writing logs, receipts, or `pr-body.md`.
 
 ### Step 3: Implement Worktree & GitHub Lifecycle (`src/git/worktree.ts`, `src/git/github.ts`)
