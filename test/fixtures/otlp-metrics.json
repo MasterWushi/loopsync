@@ -1,0 +1,57 @@
+{
+  "resourceMetrics": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "claude-code" } },
+          { "key": "loopsync.run_id", "value": { "stringValue": "run-1" } },
+          { "key": "loopsync.task_id", "value": { "stringValue": "T1" } },
+          { "key": "loopsync.attempt", "value": { "stringValue": "2" } },
+          { "key": "loopsync.wave", "value": { "stringValue": "1" } }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "scope": { "name": "com.anthropic.claude_code", "version": "2.0.0" },
+          "metrics": [
+            {
+              "name": "claude_code.token.usage",
+              "unit": "tokens",
+              "sum": {
+                "aggregationTemporality": 1,
+                "isMonotonic": true,
+                "dataPoints": [
+                  {
+                    "attributes": [
+                      { "key": "type", "value": { "stringValue": "input" } },
+                      { "key": "model", "value": { "stringValue": "claude-opus-5-5" } }
+                    ],
+                    "timeUnixNano": "1764500000000000000",
+                    "asDouble": 1234
+                  },
+                  {
+                    "attributes": [{ "key": "type", "value": { "stringValue": "output" } }],
+                    "timeUnixNano": "1764500000000000000",
+                    "asInt": "567"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "claude_code.cost.usage",
+              "unit": "USD",
+              "sum": {
+                "dataPoints": [
+                  {
+                    "attributes": [{ "key": "model", "value": { "stringValue": "claude-opus-5-5" } }],
+                    "asDouble": 0.42
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

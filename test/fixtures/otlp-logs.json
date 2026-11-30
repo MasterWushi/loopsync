@@ -1,0 +1,32 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "loopsync.task_id", "value": { "stringValue": "T1" } },
+          { "key": "loopsync.attempt", "value": { "stringValue": "2" } },
+          { "key": "loopsync.wave", "value": { "stringValue": "1" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": { "name": "com.anthropic.claude_code.events" },
+          "logRecords": [
+            {
+              "timeUnixNano": "1764500000000000000",
+              "body": { "stringValue": "claude_code.api_request" },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "api_request" } },
+                { "key": "model", "value": { "stringValue": "claude-opus-5-5" } },
+                { "key": "cost_usd", "value": { "doubleValue": 0.01 } },
+                { "key": "duration_ms", "value": { "intValue": "1500" } },
+                { "key": "input_tokens", "value": { "intValue": 100 } },
+                { "key": "output_tokens", "value": { "intValue": 50 } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "loopsync.task_id", "value": { "stringValue": "T1" } },
+          { "key": "loopsync.attempt", "value": { "stringValue": "2" } },
+          { "key": "loopsync.wave", "value": { "stringValue": "1" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "com.anthropic.claude_code" },
+          "spans": [
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "eee19b7ec3c1b174",
+              "name": "claude_code.tool",
+              "startTimeUnixNano": "1764500000000000000",
+              "endTimeUnixNano": "1764500000250000000",
+              "attributes": [{ "key": "tool_name", "value": { "stringValue": "Read" } }],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
