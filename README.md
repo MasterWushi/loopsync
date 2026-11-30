@@ -33,7 +33,8 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 
 `loopsync init` also installs the five bundled agent skills into `.agents/skills/` and mirrors
 them into `.claude/skills/` as relative symlinks (or copies the skill tree when symlinks are
-unavailable). Commit them so worktree workers can load them.
+unavailable). Commit them so worktree workers can load them. loopsync owns these files: a
+later `init` run updates each skill file whose content changed, so do not edit them by hand.
 
 `init` writes a managed loopsync block into `AGENTS.md` and `CLAUDE.md`, delimited by
 `<!-- loopsync:start -->` and `<!-- loopsync:end -->`. The block tells the agent to route every

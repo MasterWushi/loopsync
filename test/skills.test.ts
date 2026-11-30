@@ -78,18 +78,23 @@ describe("bundled skills", () => {
     );
   });
 
-  it("keeps a pre-existing SKILL.md without force", async () => {
+  it("updates a changed bundled skill file without force and skips identical ones", async () => {
+    await installBundledSkills(dir);
     await writeFixture(dir, ".agents/skills/loopsync-spec/SKILL.md", "modified\n");
 
     const result = await installBundledSkills(dir);
 
     expect(result.files).toContainEqual({
       path: ".agents/skills/loopsync-spec/SKILL.md",
+      status: "overwritten",
+    });
+    expect(result.files).toContainEqual({
+      path: ".agents/skills/loopsync-plan/SKILL.md",
       status: "skipped",
     });
     expect(
       await readFile(join(dir, ".agents", "skills", "loopsync-spec", "SKILL.md"), "utf8")
-    ).toBe("modified\n");
+    ).toBe(await readFile(join(bundledSkillsRoot(), "loopsync-spec", "SKILL.md"), "utf8"));
   });
 
   it("overwrites with force", async () => {

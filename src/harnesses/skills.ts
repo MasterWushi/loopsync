@@ -1,5 +1,5 @@
-import { copyFile, lstat, mkdir, readdir, rm, symlink, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, lstat, mkdir, readFile, readdir, rm, symlink, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Stats } from "node:fs";
 
@@ -140,7 +140,30 @@ export async function installBundledSkills(
     const destinationSkill = join(destinationDir, "SKILL.md");
     const existing = Boolean(await lstatOrNull(destinationSkill));
     if (existing && !options.force) {
-      files.push({ path: `.agents/skills/${name}/SKILL.md`, status: "skipped" });
+      // Bundled skills are owned by loopsync: sync files whose content changed so a
+      // re-run of init upgrades them. Identical files stay untouched.
+      const changed: BundledSkillFileResult[] = [];
+      for (const relative of await listSkillFiles(sourceDir)) {
+        const dest = join(destinationDir, relative);
+        const current = await readFile(dest).catch(() => null);
+        const next = await readFile(join(sourceDir, relative));
+        if (current !== null && current.equals(next)) {
+          continue;
+        }
+        if (!options.dryRun) {
+          await mkdir(dirname(dest), { recursive: true });
+          await copyFile(join(sourceDir, relative), dest);
+        }
+        changed.push({
+          path: `.agents/skills/${name}/${relative}`,
+          status: current === null ? "created" : "overwritten",
+        });
+      }
+      files.push(
+        ...(changed.length > 0
+          ? changed
+          : [{ path: `.agents/skills/${name}/SKILL.md`, status: "skipped" as const }])
+      );
     } else {
       if (!options.dryRun) {
         await copyTree(sourceDir, destinationDir, existing);
