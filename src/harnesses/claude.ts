@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { launchHarness } from "./launch.js";
 import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
 
@@ -12,6 +14,7 @@ export interface ClaudeLaunchOptions {
   maxTurns?: number;
   maxBudgetUsd?: number;
   permissionMode?: string;
+  allowedTools?: readonly string[];
 }
 
 export interface ClaudeMcpConfigOptions {
@@ -25,6 +28,38 @@ export interface ClaudeMcpConfig {
   directory: string;
 }
 
+/**
+ * Start the MCP server from this same loopsync build when it exists (works without a global
+ * install); fall back to `loopsync-mcp` on PATH (for example when run from source with tsx).
+ */
+function defaultMcpServerCommand(): { command: string; args: string[] } {
+  const builtServer = fileURLToPath(new URL("../bin/loopsync-mcp.js", import.meta.url));
+  if (existsSync(builtServer)) {
+    return { command: process.execPath, args: [builtServer] };
+  }
+  return { command: "loopsync-mcp", args: [] };
+}
+
+/**
+ * Tools a headless `dontAsk` worker may use: file edits, local-only git, and loopsync MCP.
+ * Anything else (push, reset, network) is denied by Claude Code's permission system.
+ */
+export const CLAUDE_WORKER_ALLOWED_TOOLS = [
+  "Read",
+  "Edit",
+  "Write",
+  "Glob",
+  "Grep",
+  "Bash(git status:*)",
+  "Bash(git diff:*)",
+  "Bash(git log:*)",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "mcp__loopsync__probe",
+  "mcp__loopsync__verify",
+  "mcp__loopsync__drift",
+] as const;
+
 /** Write a temporary MCP config that points Claude Code at the loopsync stdio server. */
 export async function writeClaudeMcpConfig(
   options: ClaudeMcpConfigOptions = {}
@@ -34,8 +69,9 @@ export async function writeClaudeMcpConfig(
   const config = {
     mcpServers: {
       loopsync: {
-        command: options.mcpCommand ?? "loopsync-mcp",
-        args: options.mcpArgs ?? [],
+        ...(options.mcpCommand
+          ? { command: options.mcpCommand, args: options.mcpArgs ?? [] }
+          : defaultMcpServerCommand()),
       },
     },
   };
@@ -59,6 +95,9 @@ export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
     String(options.maxTurns ?? 25),
     "--max-budget-usd",
     String(options.maxBudgetUsd ?? 15),
+    ...(options.allowedTools?.length
+      ? ["--allowedTools", options.allowedTools.join(",")]
+      : []),
   ];
 }
 
@@ -99,6 +138,7 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
       maxTurns: options.maxTurns,
       maxBudgetUsd: options.maxBudgetUsd,
       permissionMode: options.mode === "plan" ? "plan" : "dontAsk",
+      ...(options.mode === "plan" ? {} : { allowedTools: CLAUDE_WORKER_ALLOWED_TOOLS }),
     }),
   };
 }

@@ -206,6 +206,16 @@ function assertSafeTaskId(taskId: string): void {
  * dynamic suffix with the attempt number, last failure excerpts and budget.
  * No timestamps or run ids appear in the prompt.
  */
+/** Static worker contract; part of the cache-stable prompt prefix (no ids, no timestamps). */
+const WORKER_RULES = [
+  "# loopsync worker rules",
+  "- You run inside an isolated git worktree. Work only in the current directory.",
+  "- Change only the task's owned paths (if listed). Never edit protected paths.",
+  "- When the task is done, stage your changes and make one local commit: `git add <files>` then `git commit -m \"<message>\"`.",
+  "- Never push, never switch branches, never reset, rebase, or amend.",
+  "- To check your work, call the loopsync `verify` MCP tool (no arguments) before you commit.",
+].join("\n");
+
 async function buildWorkerPrompt(options: {
   candidatePath: string;
   repoRoot: string;
@@ -225,7 +235,7 @@ async function buildWorkerPrompt(options: {
     readOptional(join(logDir, `wave-${options.wave}-verify.log`)),
   ]);
 
-  const sections: string[] = [];
+  const sections: string[] = [WORKER_RULES];
   if (agents.trim()) {
     sections.push(agents.trim());
   }

@@ -118,3 +118,29 @@ describe("harness launchers", () => {
     expect(() => getHarness("missing")).toThrow(/Unknown harness/);
   });
 });
+
+describe("claude worker permissions", () => {
+  const base = {
+    cwd: "/repo/.loopsync/worktrees/r--T1",
+    prompt: "p",
+    timeoutSec: 60,
+    mcpConfigDir: "/tmp/mcp",
+    logPath: "/tmp/log",
+  };
+
+  it("pre-allows only edit, local git, and loopsync MCP tools in work mode", () => {
+    const { args } = getHarness("claude").buildArgv({ ...base, mode: "work" });
+    const allowed = args[args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
+    expect(args).toContain("--allowedTools");
+    expect(allowed).toContain("Edit");
+    expect(allowed).toContain("Bash(git commit:*)");
+    expect(allowed).toContain("mcp__loopsync__verify");
+    expect(allowed.some((tool) => tool.includes("push") || tool.includes("reset"))).toBe(false);
+  });
+
+  it("adds no allowed tools in plan mode", () => {
+    const { args } = getHarness("claude").buildArgv({ ...base, mode: "plan" });
+    expect(args).not.toContain("--allowedTools");
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("plan");
+  });
+});
