@@ -59,6 +59,77 @@ export interface InitResult {
 
 export const INIT_COMMIT_MESSAGE = "chore: initialize loopsync substrate";
 
+const MCP_CONFIG_PATH = ".mcp.json";
+const LOOPSYNC_MCP_SERVER = { command: "loopsync-mcp", args: [] as string[] };
+
+interface McpConfigPlan {
+  status: InitFileStatus;
+  /** Serialized file to write; empty when the existing file must stay unchanged. */
+  content: string;
+  warning?: string;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Register `loopsync-mcp` under `mcpServers` and preserve every other server and key.
+ * An existing `loopsync` entry is kept unless `force`. Invalid JSON is never overwritten.
+ */
+async function planMcpConfig(repoRoot: string, force: boolean): Promise<McpConfigPlan> {
+  let raw: string;
+  try {
+    raw = await readFile(join(repoRoot, MCP_CONFIG_PATH), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+    return {
+      status: "created",
+      content: `${JSON.stringify({ mcpServers: { loopsync: LOOPSYNC_MCP_SERVER } }, null, 2)}\n`,
+    };
+  }
+
+  let document: unknown;
+  try {
+    document = JSON.parse(raw);
+  } catch (error) {
+    return {
+      status: "skipped",
+      content: "",
+      warning: `${MCP_CONFIG_PATH} is not valid JSON (${errorMessage(error)}); left it unchanged.`,
+    };
+  }
+  if (!isPlainObject(document)) {
+    return {
+      status: "skipped",
+      content: "",
+      warning: `${MCP_CONFIG_PATH} must contain a JSON object; left it unchanged.`,
+    };
+  }
+  const servers = document.mcpServers;
+  if (servers !== undefined && !isPlainObject(servers)) {
+    return {
+      status: "skipped",
+      content: "",
+      warning: `${MCP_CONFIG_PATH} has a non-object "mcpServers"; left it unchanged.`,
+    };
+  }
+  const serverMap = servers ?? {};
+  if (serverMap.loopsync !== undefined && !force) {
+    return { status: "skipped", content: "" };
+  }
+  return {
+    status: "overwritten",
+    content: `${JSON.stringify(
+      { ...document, mcpServers: { ...serverMap, loopsync: LOOPSYNC_MCP_SERVER } },
+      null,
+      2
+    )}\n`,
+  };
+}
+
 const MAX_CI_HINTS = 20;
 
 function errorMessage(error: unknown): string {
@@ -324,7 +395,7 @@ function renderInitSummary(result: InitResult): string {
 export const initAction = defineAction({
   name: "init",
   description:
-    "Scaffold AGENTS.md, CLAUDE.md, loopsync.json, and bundled agent skills from detected checks and CI workflow hints.",
+    "Scaffold AGENTS.md, CLAUDE.md, loopsync.json, .mcp.json, and bundled agent skills from detected checks and CI workflow hints.",
   inputSchema: initInputSchema,
   async handler(input, ctx): Promise<InitResult> {
     const wantCommit = input.commit || input.ready;
@@ -359,6 +430,15 @@ export const initAction = defineAction({
       }
       files.push({ path: target.path, status: existing ? "overwritten" : "created" });
     }
+
+    const mcpConfig = await planMcpConfig(ctx.repoRoot, input.force);
+    if (mcpConfig.warning) {
+      warnings.push(mcpConfig.warning);
+    }
+    if (mcpConfig.status !== "skipped" && !input.dryRun) {
+      await writeFileAtomic(join(ctx.repoRoot, MCP_CONFIG_PATH), mcpConfig.content);
+    }
+    files.push({ path: MCP_CONFIG_PATH, status: mcpConfig.status });
 
     const skills = await installBundledSkills(ctx.repoRoot, {
       force: input.force,

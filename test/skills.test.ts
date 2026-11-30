@@ -34,7 +34,7 @@ describe("bundled skills", () => {
     await removeTempDir(dir);
   });
 
-  it("resolves the bundled skills root with all four skills", async () => {
+  it("resolves the bundled skills root with every bundled skill", async () => {
     const root = bundledSkillsRoot();
     expect((await lstat(root)).isDirectory()).toBe(true);
     for (const name of BUNDLED_SKILL_NAMES) {
@@ -46,12 +46,18 @@ describe("bundled skills", () => {
     const result = await installBundledSkills(dir);
 
     expect(result.warnings).toEqual([]);
-    expect(result.files).toEqual(
+    expect(
+      result.files.filter((file) => file.path.endsWith("/SKILL.md"))
+    ).toEqual(
       BUNDLED_SKILL_NAMES.map((name) => ({
         path: `.agents/skills/${name}/SKILL.md`,
         status: "created",
       }))
     );
+    expect(result.files).toContainEqual({
+      path: ".agents/skills/loopsync-run/references/quick.md",
+      status: "created",
+    });
     for (const name of BUNDLED_SKILL_NAMES) {
       const installed = await readFile(
         join(dir, ".agents", "skills", name, "SKILL.md"),
@@ -59,6 +65,17 @@ describe("bundled skills", () => {
       );
       expect(installed).toBe(await readSource(name));
     }
+
+    const quick = await readFile(
+      join(dir, ".agents", "skills", "loopsync-run", "references", "quick.md"),
+      "utf8"
+    );
+    expect(quick).toBe(
+      await readFile(
+        join(bundledSkillsRoot(), "loopsync-run", "references", "quick.md"),
+        "utf8"
+      )
+    );
   });
 
   it("keeps a pre-existing SKILL.md without force", async () => {
@@ -92,8 +109,14 @@ describe("bundled skills", () => {
   it("writes nothing on a dry run", async () => {
     const result = await installBundledSkills(dir, { dryRun: true, claude: true });
 
-    expect(result.files).toHaveLength(BUNDLED_SKILL_NAMES.length * 2);
     expect(result.files.every((file) => file.status === "created")).toBe(true);
+    expect(result.files).toContainEqual({
+      path: ".agents/skills/loopsync-run/references/quick.md",
+      status: "created",
+    });
+    expect(
+      result.files.filter((file) => file.path.startsWith(".claude/skills/"))
+    ).toHaveLength(BUNDLED_SKILL_NAMES.length);
     expect(await fileExists(join(dir, ".agents"))).toBe(false);
     expect(await fileExists(join(dir, ".claude"))).toBe(false);
   });
@@ -117,6 +140,19 @@ describe("bundled skills", () => {
         status: "created",
       });
     }
+
+    // Nested skill content survives the mirror, including when symlinks are unavailable.
+    expect(
+      await readFile(
+        join(dir, ".claude", "skills", "loopsync-run", "references", "quick.md"),
+        "utf8"
+      )
+    ).toBe(
+      await readFile(
+        join(bundledSkillsRoot(), "loopsync-run", "references", "quick.md"),
+        "utf8"
+      )
+    );
   });
 
   it("keeps an existing .claude entry without force", async () => {
@@ -159,7 +195,7 @@ describe("bundled skills", () => {
     expect(result.files).toEqual([
       { path: ".agents/skills/loopsync-spec/SKILL.md", status: "created" },
     ]);
-    expect(result.warnings).toHaveLength(3);
+    expect(result.warnings).toHaveLength(4);
     expect(result.warnings.join("\n")).toContain("loopsync-plan");
     expect(result.warnings[0]).toContain("missing");
     expect(await fileExists(join(dir, ".agents/skills/loopsync-plan/SKILL.md"))).toBe(false);

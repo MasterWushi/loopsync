@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { actions } from "../actions/registry.js";
 import { resolveRepoRoot } from "../git/worktree.js";
+import { MCP_SERVER_INSTRUCTIONS } from "./mcp-instructions.js";
 
 const VERSION = "0.1.0";
 
@@ -17,7 +18,10 @@ function errorMessage(error: unknown): string {
 }
 
 async function main(): Promise<void> {
-  const server = new McpServer({ name: "loopsync", version: VERSION });
+  const server = new McpServer(
+    { name: "loopsync", version: VERSION },
+    { instructions: MCP_SERVER_INSTRUCTIONS }
+  );
   const repoRoot = process.env.LOOPSYNC_REPO_ROOT || (await resolveRepoRoot(process.cwd()));
 
   for (const action of actions) {

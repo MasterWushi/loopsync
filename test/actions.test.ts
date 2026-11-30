@@ -7,7 +7,7 @@ import { driftAction } from "../src/actions/drift.js";
 import { verifyAction } from "../src/actions/verify.js";
 import { previewAction } from "../src/actions/preview.js";
 import { prAction } from "../src/actions/pr.js";
-import { startAction } from "../src/actions/start.js";
+import { startAction, startInputSchema } from "../src/actions/start.js";
 import { readReceipt, readTasks } from "../src/state/store.js";
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
 
@@ -154,7 +154,7 @@ describe("actions", () => {
         "#!/bin/sh",
         'if [ "$1 $2" = "auth status" ]; then exit 0; fi',
         'if [ "$1 $2" = "repo view" ]; then echo \'{"owner":{"login":"o"},"name":"r","defaultBranchRef":{"name":"main"}}\'; exit 0; fi',
-        'if [ "$1 $2" = "issue view" ]; then printf \'%s\\n\' \'{"number":42,"title":"Add thing","body":"- [ ] First criterion\\n- [ ] Second criterion","state":"OPEN","labels":[{"name":"feature"}],"comments":[],"url":"https://github.com/o/r/issues/42"}\'; exit 0; fi',
+        'if [ "$1 $2" = "issue view" ]; then printf \'{"number":%s,"title":"Add thing","body":"- [ ] First criterion\\\\n- [ ] Second criterion","state":"OPEN","labels":[{"name":"feature"}],"comments":[],"url":"https://github.com/o/r/issues/%s"}\' "$3" "$3"; exit 0; fi',
         "exit 1",
       ].join("\n")
     );
@@ -166,7 +166,7 @@ describe("actions", () => {
       const result = await startAction.handler({ issue: 42 }, { repoRoot: repo });
       expect(result.runId).toBe("issue-42");
       expect(result.warnings).toEqual([
-        "Bundled skills missing in .agents/skills: loopsync-spec, loopsync-plan, loopsync-loop, loopsync-review. Run `loopsync init` and commit them so worktree workers can load them.",
+        "Bundled skills missing in .agents/skills: loopsync-run, loopsync-spec, loopsync-plan, loopsync-loop, loopsync-review. Run `loopsync init` and commit them so worktree workers can load them.",
       ]);
       expect(result.branch).toBe("loopsync/issue-42");
       expect(result.baseBranch).toBe("main");
@@ -212,6 +212,18 @@ describe("actions", () => {
         status: string;
       };
       expect(verifiedState.status).toBe("verified");
+
+      const overridden = await startAction.handler(
+        { issue: 43, criteria: ["Only the override", "Still passes"] },
+        { repoRoot: repo }
+      );
+      expect(overridden.runId).toBe("issue-43");
+      expect(overridden.branch).toBe("loopsync/issue-43");
+      expect(overridden.title).toBe("Add thing");
+      const overriddenSpec = await readFile(overridden.specPath, "utf8");
+      expect(overriddenSpec).toContain("**AC-1** — Only the override");
+      expect(overriddenSpec).toContain("**AC-2** — Still passes");
+      expect(overriddenSpec).not.toContain("**AC-1** — First criterion");
     } finally {
       if (previous === undefined) {
         delete process.env.LOOPSYNC_GH_BIN;
@@ -219,6 +231,89 @@ describe("actions", () => {
         process.env.LOOPSYNC_GH_BIN = previous;
       }
     }
+  });
+
+  it("starts a prompt run without GitHub and seeds the request in SPEC.md", async () => {
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+
+    const result = await startAction.handler(
+      {
+        prompt: "Add a --json flag to the status command\nKeep the text output.",
+        title: "Add JSON flag",
+        criteria: ["status --json prints JSON", "Docs mention the flag"],
+      },
+      { repoRoot: repo }
+    );
+
+    expect(result.runId).toBe("task-add-json-flag");
+    expect(result.title).toBe("Add JSON flag");
+    expect(result.issue).toBeUndefined();
+    expect(result.branch).toBe("loopsync/task-add-json-flag");
+    expect(result.baseBranch).toBe("main");
+    await access(result.worktreePath);
+
+    const spec = await readFile(result.specPath, "utf8");
+    expect(spec).toContain("run_id: task-add-json-flag");
+    expect(spec).not.toContain("issue_number:");
+    expect(spec).toContain("Request: Add JSON flag");
+    expect(spec).toContain("## Context");
+    expect(spec).toContain("Add a --json flag to the status command");
+    expect(spec).toContain("**AC-1** — status --json prints JSON");
+    expect(spec).toContain("**AC-2** — Docs mention the flag");
+
+    const tasks = await readTasks(repo, "task-add-json-flag");
+    expect(tasks.tasks[0]?.title).toBe("Add JSON flag");
+    const state = JSON.parse(await readFile(result.statePath, "utf8")) as Record<string, unknown>;
+    expect(state).not.toHaveProperty("issueNumber");
+
+    const again = await startAction.handler(
+      { prompt: "Add a --json flag", title: "Add JSON flag" },
+      { repoRoot: repo }
+    );
+    expect(again.runId).toBe("task-add-json-flag-2");
+    expect(again.branch).toBe("loopsync/task-add-json-flag-2");
+  });
+
+  it("derives the prompt title and run id, and keeps explicit run ids strict", async () => {
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+
+    const longLine = "x".repeat(100);
+    const derived = await startAction.handler(
+      { prompt: `${longLine}\nsecond line` },
+      { repoRoot: repo }
+    );
+    expect(derived.title).toBe("x".repeat(72));
+    expect(derived.runId).toBe(`task-${"x".repeat(40)}`);
+    expect(derived.branch).toBe(`loopsync/task-${"x".repeat(40)}`);
+
+    const explicit = await startAction.handler(
+      { prompt: "Fix login", runId: "fixed" },
+      { repoRoot: repo }
+    );
+    expect(explicit.runId).toBe("fixed");
+    expect(explicit.branch).toBe("loopsync/fixed");
+    await expect(
+      startAction.handler({ prompt: "Fix login again", runId: "fixed" }, { repoRoot: repo })
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it("requires exactly one of issue or prompt", async () => {
+    await expect(startAction.handler({}, { repoRoot: dir })).rejects.toThrow(
+      /requires one of/
+    );
+    await expect(
+      startAction.handler({ issue: 1, prompt: "x" }, { repoRoot: dir })
+    ).rejects.toThrow(/not both/);
+    expect(startInputSchema.shape.prompt).toBeDefined();
+    expect(startInputSchema.shape.criteria).toBeDefined();
   });
 
   it("refuses to open a PR without a passing receipt", async () => {

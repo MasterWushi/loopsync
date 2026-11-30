@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
-import { assertNotCrossRepoPr, checkAuthAndRepo, fetchIssue } from "../git/github.js";
+import { resolveDefaultBranch } from "../git/default-branch.js";
+import { refExists } from "../git/drift.js";
+import {
+  assertNotCrossRepoPr,
+  checkAuthAndRepo,
+  fetchIssue,
+  type IssueDetails,
+} from "../git/github.js";
 import { setupWorktree } from "../git/worktree-setup.js";
 import { createWorktree } from "../git/worktree.js";
 import { missingBundledSkills, missingBundledSkillsWarning } from "../harnesses/skills.js";
@@ -21,7 +28,10 @@ import {
 
 export const startInputSchema = z
   .object({
-    issue: z.coerce.number().int().positive(),
+    issue: z.coerce.number().int().positive().optional(),
+    prompt: z.string().min(1).optional(),
+    title: z.string().min(1).optional(),
+    criteria: z.array(z.string().min(1)).optional(),
     base: z.string().min(1).optional(),
     runId: z.string().min(1).optional(),
     pr: z.coerce.number().int().positive().optional(),
@@ -30,7 +40,9 @@ export const startInputSchema = z
 
 export interface StartResult {
   runId: string;
-  issue: { number: number; title: string; url: string; labels: string[] };
+  title: string;
+  /** Present only for issue-backed runs. */
+  issue?: { number: number; title: string; url: string; labels: string[] };
   branch: string;
   baseBranch: string;
   baseSha: string;
@@ -43,8 +55,60 @@ export interface StartResult {
   warnings?: string[];
 }
 
+const MAX_TITLE_CHARS = 72;
+const MAX_SLUG_CHARS = 40;
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+async function runDirectoryExists(repoRoot: string, runId: string): Promise<boolean> {
+  try {
+    await access(runDirectory(repoRoot, runId));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function assertRunIdAvailable(repoRoot: string, runId: string): Promise<void> {
+  if (await runDirectoryExists(repoRoot, runId)) {
+    throw new Error(
+      `Run ${runId} already exists at ${runDirectory(repoRoot, runId)}; remove it before restarting.`
+    );
+  }
+}
+
+/** First line of the prompt, trimmed to a short title. */
+function titleFromPrompt(prompt: string): string {
+  const firstLine = (prompt.split(/\r?\n/, 1)[0] ?? "").trim();
+  return firstLine.slice(0, MAX_TITLE_CHARS).trim() || "loopsync task";
+}
+
+function slugForRunId(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, MAX_SLUG_CHARS)
+    .replace(/-+$/g, "");
+  return slug || "task";
+}
+
+/** `task-<slug>`, then `-2`, `-3`, ... until the run directory is free. */
+async function availablePromptRunId(repoRoot: string, title: string): Promise<string> {
+  const base = `task-${slugForRunId(title)}`;
+  let candidate = base;
+  for (let suffix = 2; suffix <= 1000; suffix += 1) {
+    if (!(await runDirectoryExists(repoRoot, candidate))) {
+      return candidate;
+    }
+    candidate = `${base}-${suffix}`;
+  }
+  throw new Error(`Could not find a free run id for ${base}.`);
 }
 
 function extractCriteria(body: string): string[] {
@@ -57,10 +121,10 @@ function extractCriteria(body: string): string[] {
 
 function renderSpec(input: {
   runId: string;
-  issueNumber: number;
+  issueNumber?: number;
   baseSha: string;
   title: string;
-  url: string;
+  url?: string;
   body: string;
   criteria: string[];
 }): string {
@@ -71,18 +135,20 @@ function renderSpec(input: {
   return [
     "---",
     `run_id: ${input.runId}`,
-    `issue_number: ${input.issueNumber}`,
+    ...(input.issueNumber !== undefined ? [`issue_number: ${input.issueNumber}`] : []),
     `base_sha: ${input.baseSha}`,
     `criteria_ids: [${criteriaIds.join(", ")}]`,
     "---",
     "",
     `# ${input.title}`,
     "",
-    `Issue: ${input.url || `#${input.issueNumber}`}`,
+    input.issueNumber !== undefined
+      ? `Issue: ${input.url || `#${input.issueNumber}`}`
+      : `Request: ${input.title}`,
     "",
     "## Context",
     "",
-    input.body.trim() || "_No issue body was provided._",
+    input.body.trim() || "_No request body was provided._",
     "",
     "## Acceptance Criteria",
     "",
@@ -96,56 +162,92 @@ function renderSpec(input: {
 export const startAction = defineAction({
   name: "start",
   description:
-    "Fetch a GitHub issue, create an isolated worktree, and initialize .loopsync run state.",
+    "Start a run from a GitHub issue or a natural-language prompt, create an isolated worktree, " +
+    'and initialize .loopsync run state. Pass exactly one of issue or prompt. On the CLI, criteria ' +
+    "takes a JSON array string: --criteria '[\"first criterion\",\"second criterion\"]'.",
   inputSchema: startInputSchema,
   async handler(input, ctx): Promise<StartResult> {
     const repoRoot = ctx.repoRoot;
-    const runId = input.runId ?? ctx.runId ?? `issue-${input.issue}`;
-
-    const runDir = runDirectory(repoRoot, runId);
-    try {
-      await access(runDir);
-      throw new Error(`Run ${runId} already exists at ${runDir}; remove it before restarting.`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
+    const hasIssue = input.issue !== undefined;
+    const hasPrompt = input.prompt !== undefined;
+    if (hasIssue === hasPrompt) {
+      throw new Error(
+        hasIssue
+          ? "start accepts exactly one of `issue` or `prompt`, not both."
+          : "start requires one of `issue` (GitHub issue number) or `prompt` (natural-language request)."
+      );
     }
 
-    const repo = await checkAuthAndRepo(repoRoot);
+    const promptTitle =
+      input.prompt === undefined ? undefined : input.title ?? titleFromPrompt(input.prompt);
+
+    const explicitRunId = input.runId ?? ctx.runId;
+    let runId: string;
+    if (explicitRunId !== undefined) {
+      runId = explicitRunId;
+      await assertRunIdAvailable(repoRoot, runId);
+    } else if (input.issue !== undefined) {
+      runId = `issue-${input.issue}`;
+      await assertRunIdAvailable(repoRoot, runId);
+    } else {
+      runId = await availablePromptRunId(repoRoot, promptTitle ?? "loopsync task");
+    }
+
+    const loadedConfig = await loadLoopsyncConfig(repoRoot);
+    const config = loadedConfig ?? DEFAULT_LOOPSYNC_CONFIG;
+    let issue: IssueDetails | null = null;
+    let issueDefaultBranch: string | undefined;
+    if (input.issue !== undefined) {
+      // Issue mode keeps gh: it needs both the issue and the remote default branch.
+      issueDefaultBranch = (await checkAuthAndRepo(repoRoot)).defaultBranch;
+    }
     if (input.pr) {
       await assertNotCrossRepoPr(repoRoot, input.pr);
     }
-    const issue = await fetchIssue(repoRoot, input.issue);
-    const config = (await loadLoopsyncConfig(repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
+    if (input.issue !== undefined) {
+      issue = await fetchIssue(repoRoot, input.issue);
+    }
 
-    const baseBranch = (input.base ?? repo.defaultBranch).replace(/^origin\//, "");
-    const worktree = await createWorktree(
-      repoRoot,
-      `loopsync/issue-${issue.number}`,
-      `origin/${baseBranch}`,
-      runId
-    );
+    const baseBranch = (
+      input.base ??
+      (issueDefaultBranch ??
+        (await resolveDefaultBranch(repoRoot, loadedConfig?.project.defaultBranch)))
+    ).replace(/^origin\//, "");
+    const branchName = issue ? `loopsync/issue-${issue.number}` : `loopsync/${runId}`;
+    const baseRef =
+      issue !== null || (await refExists(repoRoot, `origin/${baseBranch}`))
+        ? `origin/${baseBranch}`
+        : baseBranch;
+    const worktree = await createWorktree(repoRoot, branchName, baseRef, runId);
     await setupWorktree(repoRoot, worktree.path, config, await detectProject(repoRoot), {
-      logDir: join(runDir, "logs"),
+      logDir: join(runDirectory(repoRoot, runId), "logs"),
       maxChars: config.circuitBreakers.toolOutputMaxChars,
     });
 
-    const extracted = extractCriteria(issue.body);
-    const criteria =
-      extracted.length > 0
-        ? extracted
-        : [`Issue #${issue.number} requirements are implemented and verified`];
+    let criteria: string[];
+    if (input.criteria !== undefined && input.criteria.length > 0) {
+      criteria = input.criteria;
+    } else if (issue) {
+      const extracted = extractCriteria(issue.body);
+      criteria =
+        extracted.length > 0
+          ? extracted
+          : [`Issue #${issue.number} requirements are implemented and verified`];
+    } else {
+      criteria = ["The request is implemented and verified"];
+    }
+
+    const title = issue?.title ?? promptTitle ?? "loopsync task";
+    const body = issue ? issue.body : input.prompt ?? "";
     const spec = renderSpec({
       runId,
-      issueNumber: issue.number,
+      ...(issue ? { issueNumber: issue.number, url: issue.url } : {}),
       baseSha: worktree.baseSha,
-      title: issue.title,
-      url: issue.url,
-      body: issue.body,
+      title,
+      body,
       criteria,
     });
-    const specPath = join(runDir, "SPEC.md");
+    const specPath = join(runDirectory(repoRoot, runId), "SPEC.md");
     await writeFileAtomic(specPath, spec);
 
     const tasks: TasksJson = {
@@ -159,13 +261,13 @@ export const startAction = defineAction({
         maxRunWallClockSec: config.circuitBreakers.maxRunWallClockSec,
         maxRunUsd: config.circuitBreakers.maxRunUsd,
       },
-      // Seed one task from the issue when no plan exists yet. `loops` relies on this to
-      // run a single wave without an external planner.
+      // Seed one task from the issue or request when no plan exists yet. `loops` relies on
+      // this to run a single wave without an external planner.
       tasks: [
         {
           id: "T1",
           wave: 0,
-          title: issue.title,
+          title,
           dependsOn: [],
           ownedPaths: [],
           status: "pending",
@@ -181,7 +283,7 @@ export const startAction = defineAction({
     const now = new Date().toISOString();
     const state: RunState = {
       runId,
-      issueNumber: issue.number,
+      ...(issue ? { issueNumber: issue.number } : {}),
       baseBranch,
       baseSha: worktree.baseSha,
       worktreePath: worktree.path,
@@ -207,7 +309,17 @@ export const startAction = defineAction({
 
     return {
       runId,
-      issue: { number: issue.number, title: issue.title, url: issue.url, labels: issue.labels },
+      title,
+      ...(issue
+        ? {
+            issue: {
+              number: issue.number,
+              title: issue.title,
+              url: issue.url,
+              labels: issue.labels,
+            },
+          }
+        : {}),
       branch: worktree.branch,
       baseBranch,
       baseSha: worktree.baseSha,

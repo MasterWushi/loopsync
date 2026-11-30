@@ -14,8 +14,8 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | Command | Purpose |
 | :--- | :--- |
 | `loopsync probe` | Detect the ecosystem and Tier 1 checks; report git base metadata |
-| `loopsync init [--force] [--commit] [--verify] [--ready]` | Detect the stack and CI hints; scaffold `AGENTS.md`, `CLAUDE.md`, `loopsync.json` |
-| `loopsync start --issue <N>` | Fetch the issue, create an isolated worktree, init run state |
+| `loopsync init [--force] [--commit] [--verify] [--ready]` | Detect the stack and CI hints; scaffold `AGENTS.md`, `CLAUDE.md`, `loopsync.json`, and `.mcp.json` |
+| `loopsync start (--issue <N> \| --prompt "<text>")` | Start from an issue or a natural-language request; create an isolated worktree and run state |
 | `loopsync verify` | Run Tier 1 checks, drift check, protected-path guard; write a receipt |
 | `loopsync drift` | Side-effect-free `git merge-tree` drift check |
 | `loopsync pr` | Require a passing receipt for `HEAD`, then open a Draft PR |
@@ -29,8 +29,32 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
 | `loopsync task list` / `add` / `set` / `retry` / `budget` | List, add, edit, retry, or budget a run's `tasks.json` |
 
-`loopsync init` also installs the four bundled agent skills into `.agents/skills/` and mirrors
-them into `.claude/skills/` as relative symlinks. Commit them so worktree workers can load them.
+`loopsync init` also installs the five bundled agent skills into `.agents/skills/` and mirrors
+them into `.claude/skills/` as relative symlinks (or copies the skill tree when symlinks are
+unavailable). Commit them so worktree workers can load them.
+
+`init` also registers loopsync's MCP server in `.mcp.json` as
+`mcpServers.loopsync = { "command": "loopsync-mcp", "args": [] }`. It merges into an existing
+file and keeps every other server and key. An existing `loopsync` entry is left unchanged
+unless `--force`; invalid JSON is never overwritten and is reported as a warning. `--commit`
+includes `.mcp.json` with the other files `init` wrote.
+
+### Starting from a request
+
+```bash
+loopsync start --prompt "Add a --json flag to the status command" \
+  --title "Add JSON flag" \
+  --criteria '["status --json prints JSON","Docs mention the flag"]'
+```
+
+`start` takes exactly one of `--issue <N>` or `--prompt "<text>"`. Prompt mode does not fetch a
+GitHub issue; it resolves the default branch from the repo config or git. The title defaults to
+the first line of the prompt (at most
+72 characters), and the run id defaults to `task-<slug>`; if that run directory exists, `-2`,
+`-3`, ... is appended. The branch is `loopsync/<run-id>` for prompt runs and
+`loopsync/issue-<n>` for issue runs. On the CLI, array options accept a JSON array string, for
+example `--criteria '["first","second"]'`; MCP clients pass a real array. Without `--criteria`,
+issue runs use the issue checklist and prompt runs use one default criterion.
 
 ### One-command onboarding
 

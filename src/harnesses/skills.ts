@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Stats } from "node:fs";
 
 export const BUNDLED_SKILL_NAMES = [
+  "loopsync-run",
   "loopsync-spec",
   "loopsync-plan",
   "loopsync-loop",
@@ -67,6 +68,21 @@ async function removeEntry(path: string): Promise<void> {
   }
 }
 
+/** Source files under a skill, as `/`-separated relative paths, sorted. */
+async function listSkillFiles(dir: string, prefix = ""): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...(await listSkillFiles(join(dir, entry.name), relative)));
+    } else if (entry.isFile()) {
+      files.push(relative);
+    }
+  }
+  return files;
+}
+
 /** Copy a skill tree without deleting destination files. */
 async function copyTree(sourceDir: string, destDir: string, overwrite: boolean): Promise<void> {
   await mkdir(destDir, { recursive: true });
@@ -88,7 +104,7 @@ async function copyTree(sourceDir: string, destDir: string, overwrite: boolean):
   }
 }
 
-/** Relative directory symlink, or a copied SKILL.md when symlinks are unavailable. */
+/** Relative directory symlink, or a copied skill tree when symlinks are unavailable. */
 async function createClaudeMirror(repoRoot: string, name: string): Promise<void> {
   const skillsDir = join(repoRoot, ".claude", "skills");
   await mkdir(skillsDir, { recursive: true });
@@ -99,10 +115,8 @@ async function createClaudeMirror(repoRoot: string, name: string): Promise<void>
   } catch {
     await removeEntry(linkPath);
     await mkdir(linkPath, { recursive: true });
-    await copyFile(
-      join(repoRoot, ".agents", "skills", name, "SKILL.md"),
-      join(linkPath, "SKILL.md")
-    );
+    // Copy the whole skill so nested content such as references/ survives.
+    await copyTree(join(repoRoot, ".agents", "skills", name), linkPath, true);
   }
 }
 
@@ -131,10 +145,13 @@ export async function installBundledSkills(
       if (!options.dryRun) {
         await copyTree(sourceDir, destinationDir, existing);
       }
-      files.push({
-        path: `.agents/skills/${name}/SKILL.md`,
-        status: existing ? "overwritten" : "created",
-      });
+      // Report every file so `init --commit` stages nested content such as references/.
+      for (const relative of await listSkillFiles(sourceDir)) {
+        files.push({
+          path: `.agents/skills/${name}/${relative}`,
+          status: existing ? "overwritten" : "created",
+        });
+      }
     }
 
     if (!options.claude) {

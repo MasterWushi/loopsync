@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { actions, getAction, type RegistryAction } from "../actions/registry.js";
 import { resolveRepoRoot } from "../git/worktree.js";
+import { parseArrayFlag } from "./cli-args.js";
 
 const VERSION = "0.1.0";
 
@@ -116,9 +117,9 @@ function isArraySchema(field: z.ZodTypeAny): boolean {
 }
 
 /**
- * CLI flags arrive as strings. Array flags use comma-separated values, so
- * `--owned-paths a,b` becomes `["a", "b"]` and `--owned-paths ""` becomes `[]`.
- * MCP clients pass real arrays and never reach this path.
+ * CLI flags arrive as strings. Array flags use a JSON array string
+ * (`--criteria '["first","second"]'`) or comma-separated values
+ * (`--owned-paths a,b`). MCP clients pass real arrays and never reach this path.
  */
 function coerceCliValues(
   action: RegistryAction,
@@ -129,10 +130,7 @@ function coerceCliValues(
   for (const [key, field] of Object.entries(shape)) {
     const value = output[key];
     if (typeof value === "string" && isArraySchema(field)) {
-      output[key] = value
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0);
+      output[key] = parseArrayFlag(value);
     }
   }
   return output;

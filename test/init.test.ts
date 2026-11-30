@@ -69,12 +69,18 @@ describe("init action", () => {
       "echo one",
       "echo two",
     ]);
-    expect(result.files.slice(0, 3)).toEqual([
+    expect(result.files.slice(0, 4)).toEqual([
       { path: "AGENTS.md", status: "created" },
       { path: "CLAUDE.md", status: "created" },
       { path: "loopsync.json", status: "created" },
+      { path: ".mcp.json", status: "created" },
     ]);
     expect(result.warnings).toEqual([]);
+
+    const mcp = JSON.parse(await readFile(join(dir, ".mcp.json"), "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(mcp.mcpServers.loopsync).toEqual({ command: "loopsync-mcp", args: [] });
 
     const agents = await readFile(join(dir, "AGENTS.md"), "utf8");
     expect(agents).toContain("Detected ecosystem: `node`");
@@ -100,6 +106,69 @@ describe("init action", () => {
 
     // CI hints are read statically and never executed.
     expect(await fileExists(join(dir, "ci-executed.txt"))).toBe(false);
+  });
+
+  it("merges loopsync into an existing .mcp.json and preserves other servers", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+    await writeFixture(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: { other: { command: "other-server", args: ["--x"] } },
+        custom: true,
+      })
+    );
+
+    const result = await initAction.handler({}, { repoRoot: dir });
+
+    expect(result.files.find((file) => file.path === ".mcp.json")?.status).toBe(
+      "overwritten"
+    );
+    const mcp = JSON.parse(await readFile(join(dir, ".mcp.json"), "utf8")) as {
+      mcpServers: Record<string, unknown>;
+      custom: boolean;
+    };
+    expect(mcp.mcpServers.other).toEqual({ command: "other-server", args: ["--x"] });
+    expect(mcp.mcpServers.loopsync).toEqual({ command: "loopsync-mcp", args: [] });
+    expect(mcp.custom).toBe(true);
+  });
+
+  it("leaves an existing loopsync MCP entry unchanged unless forced", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+    const custom = {
+      mcpServers: { loopsync: { command: "custom-mcp", args: ["--stdio"] } },
+    };
+    await writeFixture(dir, ".mcp.json", JSON.stringify(custom));
+
+    const result = await initAction.handler({}, { repoRoot: dir });
+
+    expect(result.files.find((file) => file.path === ".mcp.json")?.status).toBe("skipped");
+    expect(JSON.parse(await readFile(join(dir, ".mcp.json"), "utf8"))).toEqual(custom);
+
+    const forced = await initAction.handler({ force: true }, { repoRoot: dir });
+
+    expect(forced.files.find((file) => file.path === ".mcp.json")?.status).toBe(
+      "overwritten"
+    );
+    const mcp = JSON.parse(await readFile(join(dir, ".mcp.json"), "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(mcp.mcpServers.loopsync).toEqual({ command: "loopsync-mcp", args: [] });
+  });
+
+  it("warns and leaves invalid .mcp.json untouched", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+    await writeFixture(dir, ".mcp.json", "{ not json");
+
+    const result = await initAction.handler({}, { repoRoot: dir });
+
+    expect(result.files.find((file) => file.path === ".mcp.json")?.status).toBe("skipped");
+    expect(
+      result.warnings.some((warning) =>
+        warning.includes(".mcp.json is not valid JSON")
+      )
+    ).toBe(true);
+    expect(await readFile(join(dir, ".mcp.json"), "utf8")).toBe("{ not json");
   });
 
   it("skips existing files without force", async () => {
@@ -131,14 +200,15 @@ describe("init action", () => {
 
     const result = await initAction.handler({ dryRun: true }, { repoRoot: dir });
 
-    expect(result.files.slice(0, 3).map((file) => file.status)).toEqual([
+    expect(result.files.slice(0, 4).map((file) => file.status)).toEqual([
+      "created",
       "created",
       "created",
       "created",
     ]);
     expect(result.files.every((file) => file.status === "created")).toBe(true);
     expect(result.warnings).toContain("Dry run: no files were written.");
-    for (const name of ["AGENTS.md", "CLAUDE.md", "loopsync.json"]) {
+    for (const name of ["AGENTS.md", "CLAUDE.md", "loopsync.json", ".mcp.json"]) {
       expect(await fileExists(join(dir, name))).toBe(false);
     }
     expect(await fileExists(join(dir, ".agents"))).toBe(false);
@@ -236,6 +306,7 @@ describe("init action", () => {
       const paths = await committedPaths();
       expect(paths).toContain("AGENTS.md");
       expect(paths).toContain("loopsync.json");
+      expect(paths).toContain(".mcp.json");
       for (const name of BUNDLED_SKILL_NAMES) {
         expect(paths).toContain(`.agents/skills/${name}/SKILL.md`);
         expect(paths.some((p) => p.startsWith(`.claude/skills/${name}`))).toBe(true);
