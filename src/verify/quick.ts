@@ -30,7 +30,8 @@ export function shellQuote(arg: string): string {
 
 /** Replace every `{changedFiles}` in `template` with the files as single-quoted arguments. */
 export function substituteChangedFiles(template: string, files: readonly string[]): string {
-  return template.replaceAll(CHANGED_FILES_PLACEHOLDER, files.map(shellQuote).join(" "));
+  // split/join, not replaceAll: a string replacement would expand `$&`, `$$`, etc. in file names.
+  return template.split(CHANGED_FILES_PLACEHOLDER).join(files.map(shellQuote).join(" "));
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {

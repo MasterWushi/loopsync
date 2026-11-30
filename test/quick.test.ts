@@ -44,6 +44,14 @@ describe("quick checks", () => {
     expect(stdout.split("\n").filter(Boolean)).toEqual(files);
   });
 
+  it("keeps $-patterns in file names literal", async () => {
+    const files = ["src/$&.ts", "a$$b.ts"];
+    const cmd = substituteChangedFiles("printf '%s\\n' {changedFiles}", files);
+    expect(cmd).toBe(`printf '%s\\n' 'src/$&.ts' 'a$$b.ts'`);
+    const { stdout } = await execFileAsync("sh", ["-c", cmd]);
+    expect(stdout.split("\n").filter(Boolean)).toEqual(files);
+  });
+
   it("lists committed, staged, unstaged, and untracked changes against the base", async () => {
     await initRepo(dir);
     await writeFixture(dir, "keep.txt", "1\n");
