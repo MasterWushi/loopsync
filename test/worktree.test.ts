@@ -50,8 +50,10 @@ describe("worktree lifecycle", () => {
     expect((await git(info.path, ["config", "merge.conflictStyle"])).trim()).toBe("zdiff3");
     expect((await git(info.path, ["config", "rerere.enabled"])).trim()).toBe("true");
 
-    const gitignore = await readFile(join(repo, ".gitignore"), "utf8");
-    expect(gitignore.split("\n")).toContain(".loopsync/");
+    // .loopsync/ is ignored through the untracked info/exclude; no tracked file changes.
+    const exclude = await readFile(join(repo, ".git", "info", "exclude"), "utf8");
+    expect(exclude.split("\n")).toContain(".loopsync/");
+    expect((await git(repo, ["status", "--porcelain"])).trim()).toBe("");
 
     await expect(assertInsideWorktree(info.path, info.path)).resolves.toBeUndefined();
     await expect(assertInsideWorktree(repo, info.path)).rejects.toThrow(

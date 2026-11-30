@@ -79,26 +79,32 @@ async function branchExists(repoRoot: string, branch: string): Promise<boolean> 
   }
 }
 
-/** Ensure the runtime directory is ignored in the primary repo's `.gitignore`. */
+/**
+ * Ensure `.loopsync/` is ignored without editing tracked files: when the repo does not
+ * already ignore it, append it to the untracked `<git-common-dir>/info/exclude`.
+ */
 export async function ensureLoopsyncGitignored(repoRoot: string): Promise<void> {
-  const gitignorePath = join(repoRoot, ".gitignore");
+  try {
+    await runGit(repoRoot, ["check-ignore", "-q", ".loopsync/"]);
+    return; // Already ignored (by .gitignore, info/exclude, or a global excludes file).
+  } catch {
+    // Not ignored yet.
+  }
+  const commonDir = (
+    await runGit(repoRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+  ).trim();
+  const excludePath = join(commonDir, "info", "exclude");
   let content = "";
   try {
-    content = await readFile(gitignorePath, "utf8");
+    content = await readFile(excludePath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
     }
   }
-  const ignored = content
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .some((line) => line === ".loopsync/" || line === ".loopsync" || line === "/.loopsync/");
-  if (ignored) {
-    return;
-  }
+  await mkdir(dirname(excludePath), { recursive: true });
   const separator = content.length > 0 && !content.endsWith("\n") ? "\n" : "";
-  await writeFile(gitignorePath, `${content}${separator}.loopsync/\n`, "utf8");
+  await writeFile(excludePath, `${content}${separator}.loopsync/\n`, "utf8");
 }
 
 /**
