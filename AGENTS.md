@@ -76,6 +76,20 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
 
 - `.loopsync/runs/<run-id>/` — `SPEC.md`, `tasks.json`, `EXECUTION.md`, `receipts/<sha>.json`, `logs/`,
   `artifacts/tier2/`.
+- `tasks.json` tasks have an optional `description` (longer worker instructions; `title` stays
+  short). Workers get it under the title in their prompt. `task` add/set accept `description` and
+  `subject`.
+- Plan-time protected-path rule: `task` (every op, including `list`) and `wave` (before any worker
+  starts) reject a task whose `ownedPaths` entry matches a `guards.protectedPaths` glob or is a
+  glob (for example `**`) that covers a protected pattern's static prefix. The error names the task
+  id, path, pattern, and fix. The path is never dropped silently.
+- `land` rejects a run with a `failed`, `blocked`, `pending`, or `in_progress` task (`LandGateError`
+  lists them) unless `allowIncompleteTasks: true` (CLI `--allow-incomplete-tasks`); the `land` event
+  then records the override and the incomplete task ids. A missing `tasks.json` is fine.
+- SHA base: `start` with a commit SHA as base stores a local branch that contains it in
+  `state.json` `baseBranch` (current branch, else `project.defaultBranch`) and the SHA in `baseRef`;
+  it fails when no branch contains it. `land` and `clean` resolve an old SHA `baseBranch` the same
+  way (`src/git/base-branch.ts`).
 - `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
 - `.loopsync/telemetry/<run-id>/` — local telemetry (`src/telemetry/`). `events.jsonl` (loopsync
