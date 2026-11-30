@@ -129,3 +129,62 @@ describe("runTier1Check", () => {
     expect(result.passed).toBe(false);
   });
 });
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+async function waitForDeath(pid: number, timeoutMs = 2000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isAlive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return !isAlive(pid);
+}
+
+describe.skipIf(process.platform === "win32")("runTier1Check process groups", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await makeTempDir("loopsync-tier1-pg-");
+  });
+
+  afterEach(async () => {
+    await removeTempDir(dir);
+  });
+
+  it("kills a background grandchild of a timed-out check", async () => {
+    const pidFile = join(dir, "pid");
+    const result = await runTier1Check(
+      { id: "hang", cmd: `sleep 60 & echo $! > '${pidFile}'; wait`, timeoutSec: 1, required: true },
+      dir,
+      join(dir, "logs")
+    );
+
+    expect(result.passed).toBe(false);
+    const pid = Number((await readFile(pidFile, "utf8")).trim());
+    expect(pid).toBeGreaterThan(0);
+    expect(await waitForDeath(pid)).toBe(true);
+  });
+
+  it("kills a background process left by a passing check and keeps the result", async () => {
+    const pidFile = join(dir, "pid");
+    const result = await runTier1Check(
+      { id: "leftover", cmd: `sleep 60 & echo $! > '${pidFile}'`, timeoutSec: 30, required: true },
+      dir,
+      join(dir, "logs")
+    );
+
+    expect(result.passed).toBe(true);
+    expect(result.exitCode).toBe(0);
+    const pid = Number((await readFile(pidFile, "utf8")).trim());
+    expect(pid).toBeGreaterThan(0);
+    expect(await waitForDeath(pid)).toBe(true);
+  });
+});

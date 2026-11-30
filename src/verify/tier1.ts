@@ -51,6 +51,31 @@ function hashFailure(raw: string, cwd: string): string {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
+const usesProcessGroups = process.platform !== "win32";
+const activeGroups = new Set<number>();
+
+function killGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // ESRCH (group already gone) and every other error are ignored.
+  }
+}
+
+function killActiveGroupsOnExit(): void {
+  for (const pid of activeGroups) killGroup(pid, "SIGKILL");
+}
+
+function trackGroup(pid: number): void {
+  if (activeGroups.size === 0) process.on("exit", killActiveGroupsOnExit);
+  activeGroups.add(pid);
+}
+
+function untrackGroup(pid: number): void {
+  if (!activeGroups.delete(pid)) return;
+  if (activeGroups.size === 0) process.removeListener("exit", killActiveGroupsOnExit);
+}
+
 export interface RunTier1CheckOptions {
   /** When set, failed checks use `verification.extractor` for a compact excerpt. */
   config?: LoopsyncConfig;
@@ -79,19 +104,41 @@ export async function runTier1Check(
       shell: true,
       env: { ...process.env, CI: "true", ...check.env },
       stdio: ["ignore", "pipe", "pipe"],
+      // On POSIX the check gets its own process group, so loopsync can kill the shell and
+      // every descendant (npm -> vitest -> fork workers) together.
+      detached: usesProcessGroups,
     });
     const chunks: string[] = [];
+    const groupPid = usesProcessGroups ? child.pid : undefined;
+    if (groupPid !== undefined) trackGroup(groupPid);
 
+    const kill = (signal: NodeJS.Signals) => {
+      if (groupPid !== undefined) killGroup(groupPid, signal);
+      else child.kill(signal);
+    };
+
+    let graceTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 500);
+      kill("SIGTERM");
+      graceTimer = setTimeout(() => kill("SIGKILL"), 500);
     }, check.timeoutSec * 1000);
+
+    // When the shell exits, no descendant may survive it. Killing the group also closes
+    // pipes that a background descendant still holds open, so "close" can fire.
+    child.on("exit", () => {
+      if (groupPid !== undefined) killGroup(groupPid, "SIGKILL");
+    });
 
     child.stdout.on("data", (d) => chunks.push(d.toString()));
     child.stderr.on("data", (d) => chunks.push(d.toString()));
 
     child.on("close", async (code) => {
       clearTimeout(timer);
+      if (groupPid !== undefined) clearTimeout(graceTimer);
+      if (groupPid !== undefined) {
+        killGroup(groupPid, "SIGKILL");
+        untrackGroup(groupPid);
+      }
       const raw = chunks.join("");
       const { text: redacted, count: redactions } = redactSecretsCounted(raw);
       await writeFile(fullLogPath, redacted, "utf8");

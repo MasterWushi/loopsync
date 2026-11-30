@@ -449,6 +449,14 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
 ```
 
 ### `src/verify/tier1.ts`
+
+Process groups: on Linux and macOS each Tier 1 check runs in its own process group
+(`detached: true`). On timeout loopsync sends SIGTERM, then SIGKILL after 500 ms, to the whole
+group (`process.kill(-pid, sig)`), not only to the shell. After the shell exits (pass, fail, or
+timeout) loopsync sends SIGKILL to the group, so no descendant (for example vitest fork workers)
+survives the check. While checks run, a `process.on("exit")` handler kills their groups if
+loopsync exits first. Kill errors (such as ESRCH) are ignored. On win32 only the shell is killed.
+
 ```typescript
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
