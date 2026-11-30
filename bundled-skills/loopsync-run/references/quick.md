@@ -18,4 +18,5 @@ the backlog path and tell the user why.
    - `criteria`: the list from step 3.
 5. Continue with "Run the loop" in `SKILL.md`. Plan one task in wave 0 unless the
    change clearly splits into independent parts.
-6. Report, then offer to open a draft PR. Do not open it without a yes.
+6. After `land`, report. Offer a push or a draft PR only as a next step; do not ask
+   before landing.

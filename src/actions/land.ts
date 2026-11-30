@@ -1,0 +1,292 @@
+import { realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+import { cleanRun } from "./clean.js";
+import { defineAction } from "./define-action.js";
+import { runVerify } from "./verify.js";
+import { currentHeadSha, gitOutput, isAncestorRef, refExists } from "../git/drift.js";
+import {
+  findPassingReceipt,
+  readRunState,
+  writeRunState,
+  type RunState,
+} from "../state/store.js";
+
+export const landReviewInputSchema = z
+  .object({
+    passed: z.boolean(),
+    reviewer: z.string().min(1),
+    summary: z.string().min(1),
+  })
+  .strict();
+
+export const landInputSchema = z
+  .object({
+    runId: z.string().min(1),
+    review: landReviewInputSchema,
+    keep: z.boolean().optional(),
+  })
+  .strict();
+
+export class LandGateError extends Error {
+  readonly exitCode = 1;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "LandGateError";
+  }
+}
+
+export interface LandVerifySummary {
+  passed: boolean;
+  sha: string;
+  receiptPath: string;
+}
+
+export interface LandResult {
+  runId: string;
+  target: string;
+  landedSha: string;
+  rebased: boolean;
+  verify?: LandVerifySummary;
+  cleaned: string[];
+  warnings?: string[];
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function revParse(cwd: string, ref: string): Promise<string> {
+  return (await gitOutput(cwd, ["rev-parse", ref])).trim();
+}
+
+/** Paths whose worktree has `branch` checked out, from `git worktree list --porcelain`. */
+async function branchCheckouts(repoRoot: string, branch: string): Promise<string[]> {
+  const output = await gitOutput(repoRoot, ["worktree", "list", "--porcelain"]);
+  const wanted = `refs/heads/${branch}`;
+  const paths: string[] = [];
+  let currentPath: string | null = null;
+  for (const line of output.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      currentPath = line.slice("worktree ".length).trim();
+    } else if (line.startsWith("branch ") && currentPath) {
+      if (line.slice("branch ".length).trim() === wanted) {
+        paths.push(currentPath);
+      }
+    } else if (line.trim() === "") {
+      currentPath = null;
+    }
+  }
+  return paths;
+}
+
+interface TargetCheckout {
+  mainCheckout: boolean;
+  other: string[];
+}
+
+async function targetCheckoutState(repoRoot: string, target: string): Promise<TargetCheckout> {
+  const checkouts = await branchCheckouts(repoRoot, target);
+  const repoRootReal = await realpath(resolve(repoRoot));
+  const state: TargetCheckout = { mainCheckout: false, other: [] };
+  for (const checkoutPath of checkouts) {
+    const real = await realpath(resolve(checkoutPath)).catch(() => resolve(checkoutPath));
+    if (real === repoRootReal) {
+      state.mainCheckout = true;
+    } else {
+      state.other.push(checkoutPath);
+    }
+  }
+  return state;
+}
+
+function assertTargetNotElsewhere(target: string, checkout: TargetCheckout): void {
+  if (checkout.other.length > 0) {
+    throw new LandGateError(
+      `Base branch ${target} is checked out in another worktree (${checkout.other.join(", ")}); ` +
+        "close it before landing. Nothing was landed."
+    );
+  }
+}
+
+async function assertRunWorktree(repoRoot: string, runId: string, state: RunState): Promise<string> {
+  if (!state.worktreePath) {
+    throw new LandGateError(`Run ${runId} has no worktreePath in state.json`);
+  }
+  const expected = join(repoRoot, ".loopsync", "worktrees", runId);
+  let actualReal: string;
+  let expectedReal: string;
+  try {
+    [actualReal, expectedReal] = await Promise.all([
+      realpath(resolve(state.worktreePath)),
+      realpath(resolve(expected)),
+    ]);
+  } catch {
+    throw new LandGateError(
+      `Run ${runId} worktree not found at ${expected}; run \`loopsync start\` again or clean the run.`
+    );
+  }
+  if (actualReal !== expectedReal) {
+    throw new LandGateError(
+      `Run ${runId} worktree resolves to ${actualReal}, expected ${expectedReal}. Refusing to land from an unmanaged checkout.`
+    );
+  }
+  return actualReal;
+}
+
+export const landAction = defineAction({
+  name: "land",
+  description:
+    "Merge a verified, reviewed run into the local base branch with a fast-forward. " +
+    "Rebases onto the base when it moved, re-verifies, never pushes, and cleans up unless keep is set.",
+  inputSchema: landInputSchema,
+  async handler(input, ctx): Promise<LandResult> {
+    if (input.review.passed !== true) {
+      throw new LandGateError("land needs a passing independent review");
+    }
+
+    const repoRoot = ctx.repoRoot;
+    const runId = input.runId;
+    const state = await readRunState(repoRoot, runId);
+    const worktreePath = await assertRunWorktree(repoRoot, runId, state);
+    const target = state.baseBranch.replace(/^origin\//, "");
+    if (!target || target === "HEAD") {
+      throw new LandGateError(`Run ${runId} has no usable base branch in state.json`);
+    }
+    if (!(await refExists(repoRoot, `refs/heads/${target}`))) {
+      throw new LandGateError(
+        `Base branch ${target} does not exist locally; land merges into a local branch only.`
+      );
+    }
+    assertTargetNotElsewhere(target, await targetCheckoutState(repoRoot, target));
+
+    const runBranch = (await gitOutput(worktreePath, ["branch", "--show-current"])).trim();
+    if (!runBranch) {
+      throw new LandGateError(`Run ${runId} worktree has a detached HEAD`);
+    }
+    if (runBranch === target) {
+      throw new LandGateError(`Run ${runId} worktree is on the base branch ${target}; nothing to land.`);
+    }
+
+    const dirty = (await gitOutput(worktreePath, ["status", "--porcelain"])).trim();
+    if (dirty) {
+      throw new LandGateError(
+        `Run ${runId} worktree has uncommitted changes; commit or discard them before landing.`
+      );
+    }
+
+    const headBefore = await currentHeadSha(worktreePath);
+    const receipt = await findPassingReceipt(repoRoot, headBefore, runId);
+    if (!receipt) {
+      throw new LandGateError(
+        `No passing verification receipt for HEAD ${headBefore}. Run \`loopsync verify\` and fix failures first.`
+      );
+    }
+
+    let targetSha = await revParse(repoRoot, `refs/heads/${target}`);
+    let rebased = false;
+    let verify: LandVerifySummary | undefined;
+    if (!(await isAncestorRef(repoRoot, targetSha, headBefore))) {
+      try {
+        await gitOutput(worktreePath, ["rebase", target]);
+      } catch (error) {
+        try {
+          await gitOutput(worktreePath, ["rebase", "--abort"]);
+        } catch {
+          // The abort itself can fail after a broken rebase; the original error matters more.
+        }
+        throw new LandGateError(
+          `Rebase of ${runBranch} onto ${target} hit a conflict: ${errorMessage(error)}. ` +
+            "Rebase was aborted and nothing was landed."
+        );
+      }
+      rebased = true;
+
+      const verified = await runVerify({ runId }, { repoRoot });
+      verify = { passed: verified.passed, sha: verified.sha, receiptPath: verified.receiptPath };
+      if (!verified.passed) {
+        throw new LandGateError(
+          `Verification failed after rebasing ${runBranch} onto ${target} ` +
+            `(receipt ${verified.receiptPath}); nothing was landed.`
+        );
+      }
+    }
+
+    const newSha = await currentHeadSha(worktreePath);
+    targetSha = await revParse(repoRoot, `refs/heads/${target}`);
+    if (!(await isAncestorRef(repoRoot, targetSha, newSha))) {
+      throw new LandGateError(
+        `Base ${target} moved during landing; run land again. Nothing was landed.`
+      );
+    }
+
+    // Re-read the checkout state: a worktree could have picked up the base during the rebase.
+    const checkout = await targetCheckoutState(repoRoot, target);
+    assertTargetNotElsewhere(target, checkout);
+
+    if (checkout.mainCheckout) {
+      try {
+        await gitOutput(repoRoot, ["merge", "--ff-only", runBranch]);
+      } catch (error) {
+        throw new LandGateError(
+          `Fast-forward of ${target} failed in the main checkout: ${errorMessage(error)}. ` +
+            "Nothing was landed; commit or stash the overlapping local changes."
+        );
+      }
+    } else {
+      try {
+        await gitOutput(repoRoot, [
+          "update-ref",
+          `refs/heads/${target}`,
+          newSha,
+          targetSha,
+        ]);
+      } catch (error) {
+        throw new LandGateError(
+          `Could not update ${target} to ${newSha}: ${errorMessage(error)}. Nothing was landed.`
+        );
+      }
+    }
+
+    const landedSha = await revParse(repoRoot, `refs/heads/${target}`);
+    if (landedSha !== newSha) {
+      throw new LandGateError(
+        `Base ${target} is at ${landedSha}, expected ${newSha} after landing.`
+      );
+    }
+
+    const landedAt = new Date().toISOString();
+    const latest = await readRunState(repoRoot, runId);
+    await writeRunState(repoRoot, runId, {
+      ...latest,
+      status: "landed",
+      landedSha,
+      landedAt,
+      review: { reviewer: input.review.reviewer, summary: input.review.summary },
+      updatedAt: landedAt,
+    });
+
+    const cleaned: string[] = [];
+    const warnings: string[] = [];
+    if (!input.keep) {
+      try {
+        const cleanup = await cleanRun(repoRoot, runId, { keepRunDirectory: true });
+        cleaned.push(...cleanup.removed);
+        warnings.push(...cleanup.kept, ...cleanup.warnings);
+      } catch (error) {
+        warnings.push(`Landing succeeded, but cleanup failed: ${errorMessage(error)}`);
+      }
+    }
+
+    return {
+      runId,
+      target,
+      landedSha,
+      rebased,
+      ...(verify ? { verify } : {}),
+      cleaned,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  },
+});

@@ -19,6 +19,8 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync verify` | Run Tier 1 checks, drift check, protected-path guard; write a receipt |
 | `loopsync drift` | Side-effect-free `git merge-tree` drift check |
 | `loopsync pr` | Require a passing receipt for `HEAD`, then open a Draft PR |
+| `loopsync clean --run-id <id> [--force]` | Remove the run worktree, run directory, and merged run branch; `--force` discards uncommitted worktree changes and deletes an unmerged branch |
+| `loopsync land --run-id <id> --review '<json>' [--keep]` | Merge a verified, reviewed run into the local base branch by fast-forward; rebases and re-verifies when the base moved; never pushes |
 | `loopsync wave --run-id <id>` | Run one wave: parallel workers in isolated worktrees, integrate, verify the candidate |
 | `loopsync reviews --run-id <id>` | Fetch unresolved PR review threads (GraphQL) |
 | `loopsync ci --run-id <id> [--rerun-infra]` | Fetch failed CI logs; rerun infra failures once |
@@ -65,6 +67,32 @@ the first line of the prompt (at most
 `loopsync/issue-<n>` for issue runs. On the CLI, array options accept a JSON array string, for
 example `--criteria '["first","second"]'`; MCP clients pass a real array. Without `--criteria`,
 issue runs use the issue checklist and prompt runs use one default criterion.
+
+Prompt and issue runs use the same base rule. `start` branches from the local `<base>` branch when
+it exists and `origin/<base>` is an ancestor of it (or `origin/<base>` does not exist), so
+unpushed local commits are part of the run. When local `<base>` is ahead of `origin/<base>`, start
+also warns that a PR from the run will include those commits. When local `<base>` has diverged
+from `origin/<base>`, start branches from `origin/<base>` and warns that the local branch
+diverged. With no local `<base>`, it uses `origin/<base>`. `RunState.baseSha` records the actual
+start point, so `verify` and the drift guard compare against the same commit the run branched
+from.
+
+### Landing and cleanup
+
+`land` merges a run into the local base branch only after a passing independent review
+(`--review '{"passed":true,"reviewer":"alice","summary":"..."}'` on the CLI) and a passing
+receipt for the worktree `HEAD`. If the base branch moved, `land` rebases the run branch inside
+the worktree, runs `verify` again, and requires it to pass. It then fast-forwards the local base
+branch: it runs `git merge --ff-only` in the main checkout when the base is checked out there,
+uses a compare-and-swap `git update-ref` when the base is not checked out, and refuses when
+another worktree has it checked out. It records `status: "landed"`, `landedSha`, and the review
+in run state, keeps `.loopsync/runs/<id>/` as the audit trail, and removes the worktree and the
+merged run branch unless `--keep` is set. It never pushes.
+
+`clean` removes a run's worktree, its `.loopsync/runs/<id>/` directory, and its branch when the
+branch is merged into the run's local base branch. It refuses a worktree with uncommitted changes
+unless `--force` is set; `--force` also deletes an unmerged run branch. It never touches paths
+outside `.loopsync/` and never the main checkout.
 
 ### One-command onboarding
 

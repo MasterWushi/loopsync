@@ -35,6 +35,8 @@ describe("actions", () => {
       "baseline",
       "drift",
       "pr",
+      "clean",
+      "land",
       "reviews",
       "ci",
       "loops",
@@ -276,6 +278,113 @@ describe("actions", () => {
     );
     expect(again.runId).toBe("task-add-json-flag-2");
     expect(again.branch).toBe("loopsync/task-add-json-flag-2");
+  });
+
+  it("branches from the local base when it has unpushed commits", async () => {
+    const origin = join(dir, "origin.git");
+    await git(dir, ["init", "--bare", origin]);
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    await git(repo, ["remote", "add", "origin", origin]);
+    await git(repo, ["push", "-u", "origin", "main"]);
+    await writeFixture(repo, "local.txt", "local\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "local only");
+    const localSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    const originSha = (await git(repo, ["rev-parse", "origin/main"])).trim();
+    expect(originSha).not.toBe(localSha);
+
+    const result = await startAction.handler(
+      { prompt: "Use the local base", title: "Use the local base" },
+      { repoRoot: repo }
+    );
+
+    expect(result.baseSha).toBe(localSha);
+    expect((result.warnings ?? []).join("\n")).toContain(
+      "Base main has 1 commits not on origin/main; a PR from this run will include them."
+    );
+    expect(await readFile(join(result.worktreePath, "local.txt"), "utf8")).toBe("local\n");
+    const state = JSON.parse(await readFile(result.statePath, "utf8")) as { baseSha: string };
+    expect(state.baseSha).toBe(localSha);
+  });
+
+  it("branches from the local base silently when it equals origin", async () => {
+    const origin = join(dir, "origin.git");
+    await git(dir, ["init", "--bare", origin]);
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    await git(repo, ["remote", "add", "origin", origin]);
+    await git(repo, ["push", "-u", "origin", "main"]);
+    const sha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+
+    const result = await startAction.handler(
+      { prompt: "Equal base", title: "Equal base" },
+      { repoRoot: repo }
+    );
+
+    expect(result.baseSha).toBe(sha);
+    expect((result.warnings ?? []).some((warning) => warning.startsWith("Base main"))).toBe(false);
+  });
+
+  it("uses origin and warns when the local base diverged from it", async () => {
+    const origin = join(dir, "origin.git");
+    await git(dir, ["init", "--bare", origin]);
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    const baseSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    await git(repo, ["remote", "add", "origin", origin]);
+    await git(repo, ["push", "-u", "origin", "main"]);
+
+    await writeFixture(repo, "local.txt", "local\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "local only");
+    await git(repo, ["checkout", "-b", "other", baseSha]);
+    await writeFixture(repo, "remote.txt", "remote\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "remote only");
+    await git(repo, ["push", "origin", "other:main"]);
+    await git(repo, ["checkout", "main"]);
+    await git(repo, ["fetch", "origin"]);
+    const remoteSha = (await git(repo, ["rev-parse", "origin/main"])).trim();
+
+    const result = await startAction.handler(
+      { prompt: "Diverged base", title: "Diverged base" },
+      { repoRoot: repo }
+    );
+
+    expect(result.baseSha).toBe(remoteSha);
+    expect((result.warnings ?? []).join("\n")).toContain(
+      "Local main has diverged from origin/main; branching from origin/main."
+    );
+    expect(await readFile(join(result.worktreePath, "remote.txt"), "utf8")).toBe("remote\n");
+    await expect(access(join(result.worktreePath, "local.txt"))).rejects.toThrow();
+  });
+
+  it("branches from the local base when there is no remote", async () => {
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    const localSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+
+    const result = await startAction.handler(
+      { prompt: "No remote", title: "No remote" },
+      { repoRoot: repo }
+    );
+
+    expect(result.baseSha).toBe(localSha);
+    expect((result.warnings ?? []).some((warning) => warning.startsWith("Base main"))).toBe(false);
+    expect(await readFile(join(result.worktreePath, "README.md"), "utf8")).toBe("hello\n");
   });
 
   it("derives the prompt title and run id, and keeps explicit run ids strict", async () => {

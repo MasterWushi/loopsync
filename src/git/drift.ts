@@ -25,6 +25,20 @@ export async function refExists(cwd: string, ref: string): Promise<boolean> {
   }
 }
 
+/** True when `ancestor` is reachable from `descendant`; false for unrelated or invalid refs. */
+export async function isAncestorRef(
+  cwd: string,
+  ancestor: string,
+  descendant: string
+): Promise<boolean> {
+  try {
+    await gitOutput(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface DriftReport {
   status: "clean" | "conflicted";
   treeOid?: string;

@@ -11,6 +11,8 @@ import { previewAction } from "./preview.js";
 import { baselineAction } from "./baseline.js";
 import { driftAction } from "./drift.js";
 import { prAction } from "./pr.js";
+import { cleanAction } from "./clean.js";
+import { landAction } from "./land.js";
 import { reviewsAction } from "./reviews.js";
 import { ciAction } from "./ci.js";
 import { loopsAction } from "./loops.js";
@@ -40,6 +42,8 @@ export const actions: readonly RegistryAction[] = [
   asRegistryAction(baselineAction),
   asRegistryAction(driftAction),
   asRegistryAction(prAction),
+  asRegistryAction(cleanAction),
+  asRegistryAction(landAction),
   asRegistryAction(reviewsAction),
   asRegistryAction(ciAction),
   asRegistryAction(loopsAction),

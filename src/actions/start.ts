@@ -5,7 +5,7 @@ import { z } from "zod";
 import { defineAction } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
 import { resolveDefaultBranch } from "../git/default-branch.js";
-import { refExists } from "../git/drift.js";
+import { gitOutput, isAncestorRef, refExists } from "../git/drift.js";
 import {
   assertNotCrossRepoPr,
   checkAuthAndRepo,
@@ -60,6 +60,68 @@ const MAX_SLUG_CHARS = 40;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export interface ResolvedBaseRef {
+  /** Ref to create the run branch from, for example `main` or `origin/main`. */
+  ref: string;
+  warnings: string[];
+}
+
+async function commitCount(cwd: string, range: string): Promise<number> {
+  const raw = (await gitOutput(cwd, ["rev-list", "--count", range])).trim();
+  const count = Number.parseInt(raw, 10);
+  return Number.isFinite(count) ? count : 0;
+}
+
+/**
+ * Prefer the local base branch so unpushed local commits are not silently dropped.
+ * Fall back to `origin/<base>` when there is no local branch or when the two diverged.
+ */
+export async function resolveBaseRef(
+  repoRoot: string,
+  baseBranch: string
+): Promise<ResolvedBaseRef> {
+  const localRef = `refs/heads/${baseBranch}`;
+  const originRef = `origin/${baseBranch}`;
+  const localExists = await refExists(repoRoot, localRef);
+  const originExists = await refExists(repoRoot, originRef);
+
+  if (!localExists) {
+    return { ref: originExists ? originRef : baseBranch, warnings: [] };
+  }
+  if (!originExists) {
+    return { ref: baseBranch, warnings: [] };
+  }
+
+  const ahead = await commitCount(repoRoot, `${originRef}..${localRef}`);
+  if (await isAncestorRef(repoRoot, originRef, localRef)) {
+    return {
+      ref: baseBranch,
+      warnings:
+        ahead > 0
+          ? [
+              `Base ${baseBranch} has ${ahead} commits not on ${originRef}; ` +
+                "a PR from this run will include them.",
+            ]
+          : [],
+    };
+  }
+
+  if (ahead === 0) {
+    return {
+      ref: originRef,
+      warnings: [
+        `Base ${baseBranch} is behind ${originRef}; branching from ${originRef}.`,
+      ],
+    };
+  }
+  return {
+    ref: originRef,
+    warnings: [
+      `Local ${baseBranch} has diverged from ${originRef}; branching from ${originRef}.`,
+    ],
+  };
 }
 
 async function runDirectoryExists(repoRoot: string, runId: string): Promise<boolean> {
@@ -214,11 +276,8 @@ export const startAction = defineAction({
         (await resolveDefaultBranch(repoRoot, loadedConfig?.project.defaultBranch)))
     ).replace(/^origin\//, "");
     const branchName = issue ? `loopsync/issue-${issue.number}` : `loopsync/${runId}`;
-    const baseRef =
-      issue !== null || (await refExists(repoRoot, `origin/${baseBranch}`))
-        ? `origin/${baseBranch}`
-        : baseBranch;
-    const worktree = await createWorktree(repoRoot, branchName, baseRef, runId);
+    const basePlan = await resolveBaseRef(repoRoot, baseBranch);
+    const worktree = await createWorktree(repoRoot, branchName, basePlan.ref, runId);
     await setupWorktree(repoRoot, worktree.path, config, await detectProject(repoRoot), {
       logDir: join(runDirectory(repoRoot, runId), "logs"),
       maxChars: config.circuitBreakers.toolOutputMaxChars,
@@ -287,6 +346,7 @@ export const startAction = defineAction({
       baseBranch,
       baseSha: worktree.baseSha,
       worktreePath: worktree.path,
+      branch: worktree.branch,
       specSha256: tasks.specSha256,
       status: "initialized",
       currentWave: 0,
@@ -297,7 +357,7 @@ export const startAction = defineAction({
     const stateFile = await writeRunState(repoRoot, runId, state);
 
     // Start never writes into the user's checkout. Missing skills are only an advisory.
-    const warnings: string[] = [];
+    const warnings: string[] = [...basePlan.warnings];
     try {
       const missing = await missingBundledSkills(repoRoot);
       if (missing.length > 0) {

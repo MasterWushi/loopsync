@@ -26,8 +26,9 @@ the issues one by one with little further input.
 ## 3. Approve, then create
 
 1. Show the full list in one message: number in order, title, criteria count, and
-   `blocked by`. Ask one question: create these issues and build them in order, and
-   may loopsync open a draft PR for each? Creating issues is public; wait for a yes.
+   `blocked by`. Ask one question: create these issues, then build and land them on the
+   local base branch one by one? Creating issues is public; wait for a yes. Landing
+   needs no further approval; pushing and PRs stay off unless the user asks.
 2. Create a parent tracking issue, then each child:
    - `gh label create loopsync --force` (once).
    - `gh issue create --title "..." --body-file <file> --label loopsync --parent <parent>`
@@ -38,11 +39,14 @@ the issues one by one with little further input.
 
 ## 4. Build
 
-1. Take the next issue whose dependencies are closed or already built in this session.
-2. Run the issue path for it without questions (`references/issue.md`).
-3. After a passing review, open a draft PR with `pr` only if the user approved PRs.
-   `start` branches from `origin/<base>`, so an issue that depends on unmerged work
-   must wait. Build the independent issues first, then stop and ask the user to merge.
-4. If an issue fails after one retry, comment the blocker on that issue, skip the
-   issues that depend on it, and continue with independent issues.
-5. At the end, report one line per issue: number, status, branch or PR, and blocker.
+Work without the user. Do not ask questions; the interview already answered them.
+
+1. Take the next issue whose dependencies are landed in this session or closed.
+2. Run the issue path for it (`references/issue.md`). Each run ends with `land`, so the
+   next issue starts from a base branch that already contains its dependencies.
+3. If an issue fails after one retry, or its review blocks twice on the same finding,
+   `clean` its run, comment the blocker on that issue, skip the issues that depend on
+   it, and continue with the independent issues.
+4. At the end, report one line per issue in plain words: number, status (landed,
+   blocked, skipped), the landed commit, and the blocker. Then ask one question: push
+   the landed commits to GitHub (this closes the issues)?

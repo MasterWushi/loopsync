@@ -17,5 +17,5 @@ Use when the user names a GitHub issue. The issue is the source of the request.
    - `criteria`: only when you wrote or refined the criteria in steps 2–3. Without
      `criteria`, `start` uses the issue checklist.
 5. Continue with "Run the loop" in `SKILL.md`.
-6. Report. A PR made with `pr` links the issue with `Closes #<N>`. Open it only when
-   the user approved PRs for this run or the backlog.
+6. After `land`, report. The issue closes only when the landed commit reaches GitHub.
+   Push or open a PR (`pr` adds `Closes #<N>`) only when the user approved it.

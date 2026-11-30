@@ -24,3 +24,22 @@ export function parseArrayFlag(value: string): string[] {
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
 }
+
+/**
+ * Parse one CLI value for an object-typed flag, for example
+ * `--review '{"passed":true,"reviewer":"alice","summary":"ok"}'`.
+ * MCP clients pass real objects and never reach this function.
+ */
+export function parseObjectFlag(value: string): Record<string, unknown> {
+  const trimmed = value.trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error(`Invalid JSON object for an object flag: ${trimmed}`);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Object flags in JSON form must be an object.");
+  }
+  return parsed as Record<string, unknown>;
+}

@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { actions, getAction, type RegistryAction } from "../actions/registry.js";
 import { resolveRepoRoot } from "../git/worktree.js";
-import { parseArrayFlag } from "./cli-args.js";
+import { parseArrayFlag, parseObjectFlag } from "./cli-args.js";
 
 const VERSION = "0.1.0";
 
@@ -116,6 +116,20 @@ function isArraySchema(field: z.ZodTypeAny): boolean {
   return false;
 }
 
+/** Follow optional/default wrappers to decide whether a CLI flag maps to an object field. */
+function isObjectSchema(field: z.ZodTypeAny): boolean {
+  if (field instanceof z.ZodObject) {
+    return true;
+  }
+  if (field instanceof z.ZodOptional || field instanceof z.ZodNullable) {
+    return isObjectSchema(field.unwrap());
+  }
+  if (field instanceof z.ZodDefault) {
+    return isObjectSchema(field.removeDefault());
+  }
+  return false;
+}
+
 /**
  * CLI flags arrive as strings. Array flags use a JSON array string
  * (`--criteria '["first","second"]'`) or comma-separated values
@@ -131,6 +145,8 @@ function coerceCliValues(
     const value = output[key];
     if (typeof value === "string" && isArraySchema(field)) {
       output[key] = parseArrayFlag(value);
+    } else if (typeof value === "string" && isObjectSchema(field)) {
+      output[key] = parseObjectFlag(value);
     }
   }
   return output;

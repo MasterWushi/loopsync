@@ -46,8 +46,14 @@ export const runStatusSchema = z.enum([
   "running",
   "verified",
   "pr_open",
+  "landed",
   "failed",
 ]);
+
+export const landReviewSchema = z.object({
+  reviewer: z.string().min(1),
+  summary: z.string().min(1),
+});
 
 export const ciRerunRecordSchema = z.object({
   databaseId: z.number().int().positive(),
@@ -61,6 +67,8 @@ export const runStateSchema = z.object({
   baseBranch: z.string().min(1).default("main"),
   baseSha: z.string().default(""),
   worktreePath: z.string().default(""),
+  /** Run branch, recorded so cleanup can find it after the worktree is gone. */
+  branch: z.string().min(1).optional(),
   specSha256: z.string().optional(),
   status: runStatusSchema.default("initialized"),
   currentWave: z.number().int().nonnegative().default(0),
@@ -68,6 +76,10 @@ export const runStateSchema = z.object({
   createdAt: z.string().default(() => new Date().toISOString()),
   /** When the run's wall-clock budget started; falls back to createdAt for older state. */
   startedAt: z.string().optional(),
+  /** Set by `land`: the run branch tip that was merged into the local base branch. */
+  landedSha: z.string().optional(),
+  landedAt: z.string().optional(),
+  review: landReviewSchema.optional(),
   updatedAt: z.string().default(() => new Date().toISOString()),
 });
 
@@ -161,6 +173,7 @@ export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type Task = z.infer<typeof taskSchema>;
 export type TasksJson = z.infer<typeof tasksJsonSchema>;
 export type RunState = z.infer<typeof runStateSchema>;
+export type LandReview = z.infer<typeof landReviewSchema>;
 export type CiRerunRecord = z.infer<typeof ciRerunRecordSchema>;
 export type VerificationReceipt = z.infer<typeof receiptSchema>;
 export type Tier2Anomaly = z.infer<typeof tier2AnomalySchema>;

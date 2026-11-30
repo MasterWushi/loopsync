@@ -1,0 +1,223 @@
+import { access, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { landAction } from "../src/actions/land.js";
+import { startAction } from "../src/actions/start.js";
+import { verifyAction } from "../src/actions/verify.js";
+import { readRunState, runDirectory } from "../src/state/store.js";
+import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
+
+const REVIEW = { passed: true, reviewer: "alice", summary: "Looks good" };
+
+interface Fixture {
+  repo: string;
+  runId: string;
+  worktreePath: string;
+  branch: string;
+  baseSha: string;
+}
+
+async function commitWork(
+  worktreePath: string,
+  file: string,
+  content: string,
+  message = "run work"
+): Promise<string> {
+  await writeFixture(worktreePath, file, content);
+  await git(worktreePath, ["add", "-A"]);
+  await gitCommit(worktreePath, message);
+  return (await git(worktreePath, ["rev-parse", "HEAD"])).trim();
+}
+
+describe("land", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await makeTempDir("loopsync-land-");
+  });
+
+  afterEach(async () => {
+    await removeTempDir(dir);
+  });
+
+  async function setupRun(): Promise<Fixture> {
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await git(repo, ["config", "user.name", "loopsync-test"]);
+    await git(repo, ["config", "user.email", "loopsync@example.test"]);
+    await writeFixture(repo, "README.md", "base\n");
+    await writeFixture(
+      repo,
+      "loopsync.json",
+      JSON.stringify({
+        verification: {
+          tier1: [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
+        },
+      })
+    );
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    const started = await startAction.handler(
+      { prompt: "Land me", title: "Land me" },
+      { repoRoot: repo }
+    );
+    return {
+      repo,
+      runId: started.runId,
+      worktreePath: started.worktreePath,
+      branch: started.branch,
+      baseSha: started.baseSha,
+    };
+  }
+
+  it("fast-forwards the base branch checked out in the main checkout", async () => {
+    const { repo, runId, worktreePath } = await setupRun();
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(result).toMatchObject({
+      runId,
+      target: "main",
+      landedSha: runSha,
+      rebased: false,
+    });
+    expect(result.verify).toBeUndefined();
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(runSha);
+    expect(await readFile(join(repo, "feature.txt"), "utf8")).toBe("feature\n");
+    expect(result.cleaned).toContain(worktreePath);
+    await expect(access(worktreePath)).rejects.toThrow();
+    await expect(
+      git(repo, ["rev-parse", "--verify", "refs/heads/loopsync/task-land-me"])
+    ).rejects.toThrow();
+
+    const state = await readRunState(repo, runId);
+    expect(state.status).toBe("landed");
+    expect(state.landedSha).toBe(runSha);
+    expect(state.landedAt).toBeTruthy();
+    expect(state.review).toEqual({ reviewer: "alice", summary: "Looks good" });
+    expect(await readFile(join(runDirectory(repo, runId), "state.json"), "utf8")).toContain(
+      '"status": "landed"'
+    );
+  });
+
+  it("updates an unchecked-out base branch with a compare-and-swap", async () => {
+    const { repo, runId, worktreePath, branch, baseSha } = await setupRun();
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    await git(repo, ["checkout", "-b", "other"]);
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(result.rebased).toBe(false);
+    expect(result.landedSha).toBe(runSha);
+    expect((await git(repo, ["rev-parse", "refs/heads/main"])).trim()).toBe(runSha);
+    expect((await git(repo, ["rev-parse", "refs/heads/other"])).trim()).toBe(baseSha);
+    await expect(access(join(repo, "feature.txt"))).rejects.toThrow();
+    await expect(git(repo, ["rev-parse", "--verify", `refs/heads/${branch}`])).rejects.toThrow();
+  });
+
+  it("rebases onto a moved base and re-verifies before landing", async () => {
+    const { repo, runId, worktreePath } = await setupRun();
+    const runSha = await commitWork(worktreePath, "run.txt", "run\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    await writeFixture(repo, "main.txt", "main\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "main moves on");
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(result.rebased).toBe(true);
+    expect(result.verify?.passed).toBe(true);
+    expect(result.landedSha).not.toBe(runSha);
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(result.landedSha);
+    expect(await readFile(join(repo, "main.txt"), "utf8")).toBe("main\n");
+    expect(await readFile(join(repo, "run.txt"), "utf8")).toBe("run\n");
+    expect((await readRunState(repo, runId)).status).toBe("landed");
+  });
+
+  it("aborts a conflicting rebase and lands nothing", async () => {
+    const { repo, runId, worktreePath } = await setupRun();
+    const runSha = await commitWork(worktreePath, "README.md", "run\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    await writeFixture(repo, "README.md", "main\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "main changes the same file");
+    const mainSha = (await git(repo, ["rev-parse", "main"])).trim();
+
+    await expect(landAction.handler({ runId, review: REVIEW }, { repoRoot: repo })).rejects.toThrow(
+      /conflict/i
+    );
+
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(mainSha);
+    expect((await git(worktreePath, ["rev-parse", "HEAD"])).trim()).toBe(runSha);
+    expect((await git(worktreePath, ["status", "--porcelain"])).trim()).toBe("");
+    expect((await readRunState(repo, runId)).status).not.toBe("landed");
+  });
+
+  it("keeps the worktree and branch with keep", async () => {
+    const { repo, runId, worktreePath, branch } = await setupRun();
+    await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+
+    const result = await landAction.handler(
+      { runId, review: REVIEW, keep: true },
+      { repoRoot: repo }
+    );
+
+    expect(result.cleaned).toEqual([]);
+    await access(worktreePath);
+    await expect(git(repo, ["rev-parse", "--verify", `refs/heads/${branch}`])).resolves.toMatch(
+      /^[0-9a-f]{40}/
+    );
+  });
+
+  it("refuses when another worktree has the base branch checked out", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun();
+    await commitWork(worktreePath, "feature.txt", "feature\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    await git(repo, ["checkout", "-b", "elsewhere"]);
+    const other = join(dir, "other-worktree");
+    await git(repo, ["worktree", "add", other, "main"]);
+
+    await expect(landAction.handler({ runId, review: REVIEW }, { repoRoot: repo })).rejects.toThrow(
+      /another worktree/
+    );
+
+    expect((await git(repo, ["rev-parse", "refs/heads/main"])).trim()).toBe(baseSha);
+  });
+
+  it("rejects a review that did not pass", async () => {
+    const { repo, runId } = await setupRun();
+
+    await expect(
+      landAction.handler({ runId, review: { ...REVIEW, passed: false } }, { repoRoot: repo })
+    ).rejects.toThrow("land needs a passing independent review");
+  });
+
+  it("requires a passing receipt for the worktree HEAD", async () => {
+    const { repo, runId, worktreePath } = await setupRun();
+    await commitWork(worktreePath, "feature.txt", "feature\n");
+
+    await expect(landAction.handler({ runId, review: REVIEW }, { repoRoot: repo })).rejects.toThrow(
+      /No passing verification receipt/
+    );
+    await access(worktreePath);
+  });
+
+  it("fails safely when the main checkout has overlapping local changes", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun();
+    await commitWork(worktreePath, "README.md", "run\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    await writeFile(join(repo, "README.md"), "local edit\n", "utf8");
+
+    await expect(landAction.handler({ runId, review: REVIEW }, { repoRoot: repo })).rejects.toThrow(
+      /main checkout/
+    );
+
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(baseSha);
+    expect(await readFile(join(repo, "README.md"), "utf8")).toBe("local edit\n");
+    expect((await readRunState(repo, runId)).status).not.toBe("landed");
+  });
+});
