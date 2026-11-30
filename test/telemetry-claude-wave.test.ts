@@ -1,4 +1,4 @@
-import { chmod, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { executeWave, waveInputSchema, type WaveDeps } from "../src/actions/wave.js";
@@ -22,6 +22,18 @@ const NO_WAIT: WaveDeps = { staggerMs: 0, delay: async () => undefined };
 const SECRET = `ghp_${"a1B2c3D4e5".repeat(3)}`;
 
 type JsonRecord = Record<string, unknown>;
+
+/** Every file under `dir`, recursively; empty when `dir` is missing. */
+async function listFiles(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const files: string[] = [];
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await listFiles(path)));
+    else if (entry.isFile()) files.push(path);
+  }
+  return files;
+}
 
 async function setupRun(root: string, telemetry: JsonRecord): Promise<string> {
   const repo = join(root, "repo");
@@ -118,6 +130,11 @@ writeFileSync("task.txt", "work\\n");
 execFileSync("git", ["add", "-A"]);
 execFileSync("git", ["-c", "user.name=fake", "-c", "user.email=fake@example.test", "commit", "-m", "fake"]);
 process.stderr.write("stderr noise\\n");
+// A worker that runs \`env\`: the token must not reach any log or telemetry file.
+process.stdout.write(JSON.stringify({ type: "env_dump", env: process.env }) + "\\n");
+for (const [key, value] of Object.entries(process.env)) {
+  process.stderr.write(key + "=" + value + "\\n");
+}
 process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "sess-1" }) + "\\n");
 process.stdout.write(JSON.stringify({
   type: "result", subtype: "success", session_id: "sess-1", is_error: false, num_turns: 3,
@@ -158,12 +175,15 @@ describe("Claude worker telemetry in wave", () => {
     const inherited = Object.keys(process.env).filter((key) =>
       /^(OTEL_|CLAUDE_CODE_ENABLE_TELEMETRY|CLAUDE_CODE_ENHANCED_TELEMETRY_BETA|CLAUDE_CODE_OTEL_|LOOPSYNC_TELEMETRY_TOKEN)/.test(key)
     );
-    for (const key of ["LOOPSYNC_CLAUDE_BIN", "FAKE_TRANSCRIPT", ...inherited]) {
+    for (const key of ["LOOPSYNC_CLAUDE_BIN", "FAKE_TRANSCRIPT", "CLAUDE_CONFIG_DIR", ...inherited]) {
       saved[key] = process.env[key];
     }
     for (const key of inherited) delete process.env[key];
     process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
-    process.env.FAKE_TRANSCRIPT = join(root, "transcript.jsonl");
+    // Transcripts are copied only from inside the Claude projects directory.
+    process.env.CLAUDE_CONFIG_DIR = join(root, "claude-config");
+    await mkdir(join(root, "claude-config", "projects", "p"), { recursive: true });
+    process.env.FAKE_TRANSCRIPT = join(root, "claude-config", "projects", "p", "transcript.jsonl");
     await writeFile(process.env.FAKE_TRANSCRIPT, `{"text":"token ${SECRET}"}\n`);
   });
 
@@ -264,6 +284,22 @@ describe("Claude worker telemetry in wave", () => {
     });
     const all = (await readFile(join(repo, ".loopsync", "telemetry", RUN_ID, "events.jsonl"), "utf8"));
     expect(all).not.toContain(token);
+
+    // The worker dumped its env to stdout and stderr: no telemetry file and no log has the token.
+    const files = [
+      ...(await listFiles(join(repo, ".loopsync", "telemetry", RUN_ID))),
+      ...(await listFiles(runDirectory(repo, RUN_ID))),
+    ];
+    const logs = files.filter((file) => file.endsWith(".log"));
+    expect(logs.length).toBeGreaterThan(0);
+    const combined = (await Promise.all(logs.map((file) => readFile(file, "utf8")))).join("\n");
+    expect(combined).toContain("stderr noise");
+    expect(combined).toContain("LOOPSYNC_TELEMETRY_TOKEN=[REDACTED");
+    expect(combined).toContain("OTEL_EXPORTER_OTLP_HEADERS=[REDACTED");
+    expect(raw).toContain('"LOOPSYNC_TELEMETRY_TOKEN":"[REDACTED');
+    for (const file of files) {
+      expect(await readFile(file, "utf8"), file).not.toContain(token);
+    }
   });
 
   it("drops content env vars and skips transcripts when content is off", async () => {

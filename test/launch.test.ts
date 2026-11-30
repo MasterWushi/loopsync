@@ -62,4 +62,33 @@ describe("launchHarness worker environment", () => {
     expect(log).toContain("err");
     expect(log).not.toContain(secret);
   });
+
+  it("redacts the telemetry token and OTLP headers value from stdout and the log", async () => {
+    const logPath = join(dir, "worker.log");
+    const token = "0123456789abcdef".repeat(4);
+    const result = await launchHarness(
+      {
+        cmd: process.execPath,
+        args: [
+          "-e",
+          "for (const k of ['LOOPSYNC_TELEMETRY_TOKEN', 'OTEL_EXPORTER_OTLP_HEADERS']) {" +
+            " process.stdout.write(k + '=' + process.env[k] + '\\n');" +
+            " process.stderr.write(k + '=' + process.env[k] + '\\n'); }",
+        ],
+        env: {
+          LOOPSYNC_TELEMETRY_TOKEN: token,
+          OTEL_EXPORTER_OTLP_HEADERS: `x-loopsync-token=${token}`,
+        },
+      },
+      { cwd: dir, prompt: "", mode: "work", timeoutSec: 10, mcpConfigDir: dir, logPath }
+    );
+
+    const log = await readFile(logPath, "utf8");
+    for (const text of [result.stdout ?? "", log]) {
+      expect(text).not.toContain(token);
+      expect(text).toContain("LOOPSYNC_TELEMETRY_TOKEN=[REDACTED:telemetry-token]");
+      expect(text).toContain("OTEL_EXPORTER_OTLP_HEADERS=[REDACTED:otlp-headers]");
+    }
+    expect(result.redactions).toBe(4);
+  });
 });

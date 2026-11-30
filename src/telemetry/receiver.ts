@@ -12,6 +12,12 @@ import {
 export const TELEMETRY_RECEIVER_MAX_BODY_BYTES = 8 * 1024 * 1024;
 /** Timeout for one export forward. There is no retry. */
 export const TELEMETRY_EXPORT_TIMEOUT_MS = 5000;
+/** A request body that is not complete in this time gets 408 and its socket is closed. */
+export const TELEMETRY_RECEIVER_BODY_TIMEOUT_MS = 10_000;
+/** `close()` settles within this time, even when a client stalls mid-body. */
+export const TELEMETRY_RECEIVER_CLOSE_TIMEOUT_MS = 15_000;
+/** Most transcript paths remembered per task and attempt; later new paths are dropped. */
+export const TELEMETRY_RECEIVER_MAX_TRANSCRIPTS = 64;
 /** Request header that must carry the per-receiver token. */
 export const TELEMETRY_TOKEN_HEADER = "x-loopsync-token";
 
@@ -35,6 +41,10 @@ export interface TelemetryReceiverOptions {
   readonly port?: number;
   readonly maxBodyBytes?: number;
   readonly exportTimeoutMs?: number;
+  /** Tests only; default `TELEMETRY_RECEIVER_BODY_TIMEOUT_MS`. */
+  readonly bodyTimeoutMs?: number;
+  /** Tests only; default `TELEMETRY_RECEIVER_CLOSE_TIMEOUT_MS`. */
+  readonly closeTimeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -332,7 +342,7 @@ function tokenMatches(expected: Buffer, header: string | string[] | undefined): 
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+function readBody(req: IncomingMessage, maxBytes: number, timeoutMs: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers["content-length"]);
     if (Number.isFinite(declared) && declared > maxBytes) {
@@ -340,6 +350,13 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
       reject(new HttpError(413, "body too large"));
       return;
     }
+    // A client that stalls mid-body gets 408 and its socket closed after the reply.
+    const timer = setTimeout(() => reject(new HttpError(408, "request body timeout")), timeoutMs);
+    timer.unref();
+    req.once("close", () => {
+      clearTimeout(timer);
+      if (!req.complete) reject(new HttpError(400, "request aborted"));
+    });
     const chunks: Buffer[] = [];
     let size = 0;
     let tooLarge = false;
@@ -353,10 +370,14 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
       if (!tooLarge) chunks.push(chunk);
     });
     req.on("end", () => {
+      clearTimeout(timer);
       if (tooLarge) reject(new HttpError(413, "body too large"));
       else resolve(Buffer.concat(chunks));
     });
-    req.on("error", reject);
+    req.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
   });
 }
 
@@ -394,6 +415,8 @@ export async function startTelemetryReceiver(
   const expected = Buffer.from(token);
   const maxBodyBytes = options.maxBodyBytes ?? TELEMETRY_RECEIVER_MAX_BODY_BYTES;
   const exportTimeoutMs = options.exportTimeoutMs ?? TELEMETRY_EXPORT_TIMEOUT_MS;
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? TELEMETRY_RECEIVER_BODY_TIMEOUT_MS;
+  const closeTimeoutMs = options.closeTimeoutMs ?? TELEMETRY_RECEIVER_CLOSE_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? fetch;
   const content = options.content === true;
   const endpoint = options.export?.endpoint?.replace(/\/+$/, "");
@@ -458,7 +481,7 @@ export async function startTelemetryReceiver(
         entries = new Map();
         seen.set(key, entries);
       }
-      if (!entries.has(path)) {
+      if (!entries.has(path) && entries.size < TELEMETRY_RECEIVER_MAX_TRANSCRIPTS) {
         entries.set(path, { path, source, ...(sessionId ? { sessionId } : {}) });
       }
     }
@@ -486,7 +509,7 @@ export async function startTelemetryReceiver(
       if (contentType && !contentType.toLowerCase().includes("json")) {
         throw new HttpError(415, "only OTLP http/json is supported");
       }
-      const raw = await readBody(req, maxBodyBytes);
+      const raw = await readBody(req, maxBodyBytes, bodyTimeoutMs);
       await handleOtlp(otlp[1] as OtlpSignal, raw, res);
       return;
     }
@@ -495,7 +518,7 @@ export async function startTelemetryReceiver(
     if (!SAFE_SEGMENT.test(taskId) || !Number.isInteger(attempt) || attempt < 1) {
       throw new HttpError(404, "invalid hook path");
     }
-    const raw = await readBody(req, maxBodyBytes);
+    const raw = await readBody(req, maxBodyBytes, bodyTimeoutMs);
     await handleHook(taskId, attempt, raw, res);
   };
 
@@ -503,6 +526,14 @@ export async function startTelemetryReceiver(
     const work = handle(req, res).catch((error: unknown) => {
       if (!(error instanceof HttpError)) req.resume();
       send(res, error instanceof HttpError ? error.status : 500);
+      if (error instanceof HttpError && error.status === 408) {
+        // The body never finished: drop the socket once the 408 is out (or at once if it stalls).
+        const drop = (): void => {
+          req.socket.destroy();
+        };
+        res.once("finish", drop);
+        setTimeout(drop, 1000).unref();
+      }
     });
     track(work);
   });
@@ -540,7 +571,7 @@ export async function startTelemetryReceiver(
     exportErrors: () => exportErrorCount,
     flush,
     close: () => {
-      closing ??= (async () => {
+      const shutdown = async (): Promise<void> => {
         try {
           await new Promise<void>((resolve) => {
             server.close(() => resolve());
@@ -553,7 +584,19 @@ export async function startTelemetryReceiver(
           // Already closed.
         }
         await flush().catch(() => undefined);
-      })();
+      };
+      closing ??= new Promise<void>((resolve) => {
+        // Bounded: a stalled request or export never holds the wave open.
+        const cap = setTimeout(() => {
+          server.closeAllConnections();
+          resolve();
+        }, closeTimeoutMs);
+        cap.unref();
+        void shutdown().finally(() => {
+          clearTimeout(cap);
+          resolve();
+        });
+      });
       return closing;
     },
   };

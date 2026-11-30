@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushTelemetry, telemetryStreamPath } from "../src/telemetry/index.js";
 import {
   startTelemetryReceiver,
+  TELEMETRY_RECEIVER_BODY_TIMEOUT_MS,
+  TELEMETRY_RECEIVER_CLOSE_TIMEOUT_MS,
+  TELEMETRY_RECEIVER_MAX_TRANSCRIPTS,
   type TelemetryReceiver,
   type TelemetryReceiverOptions,
 } from "../src/telemetry/receiver.js";
@@ -338,6 +341,81 @@ describe("telemetry receiver", () => {
     await r.close();
     await r.close();
     await expect(fetch(`${url}/v1/metrics`, { method: "POST", body: "{}" })).rejects.toThrow();
+  });
+
+  /** Open a raw socket that sends headers and half the declared body, then stalls. */
+  async function stallMidBody(r: TelemetryReceiver): Promise<{ socket: Socket; closed: Promise<string> }> {
+    const socket = connect(r.port, "127.0.0.1");
+    await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+    let received = "";
+    socket.on("data", (chunk: Buffer) => {
+      received += chunk.toString("utf8");
+    });
+    socket.on("error", () => undefined);
+    const closed = new Promise<string>((resolve) => socket.once("close", () => resolve(received)));
+    socket.write(
+      `POST /hook/T1/1 HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\n` +
+        `x-loopsync-token: ${r.token}\r\ncontent-length: 100\r\n\r\n{"session_id":`
+    );
+    return { socket, closed };
+  }
+
+  it("uses a 10 s body timeout, a 15 s close cap, and 64 transcript paths", () => {
+    expect(TELEMETRY_RECEIVER_BODY_TIMEOUT_MS).toBe(10_000);
+    expect(TELEMETRY_RECEIVER_CLOSE_TIMEOUT_MS).toBe(15_000);
+    expect(TELEMETRY_RECEIVER_MAX_TRANSCRIPTS).toBe(64);
+  });
+
+  it("answers 408 and closes the socket when a body stalls past the timeout", async () => {
+    const r = await start({ bodyTimeoutMs: 200 });
+    const { closed } = await stallMidBody(r);
+    const response = await closed;
+    expect(response).toMatch(/^HTTP\/1\.1 408/);
+    await r.flush();
+    expect(await readLines(stream("hooks"))).toEqual([]);
+  });
+
+  it("close() settles within 15 s when a client stalls mid-body", async () => {
+    const r = await start();
+    const { closed } = await stallMidBody(r);
+    const startedAt = Date.now();
+    await r.close();
+    expect(Date.now() - startedAt).toBeLessThan(TELEMETRY_RECEIVER_CLOSE_TIMEOUT_MS);
+    await closed;
+  }, 20_000);
+
+  it("close() gives up at the close cap when an export forward hangs", async () => {
+    const hanging = createServer(() => undefined);
+    servers.push(hanging);
+    await new Promise<void>((resolve) => hanging.listen(0, "127.0.0.1", resolve));
+    const { port } = hanging.address() as AddressInfo;
+    const r = await start({
+      export: { endpoint: `http://127.0.0.1:${port}` },
+      exportTimeoutMs: 60_000,
+      closeTimeoutMs: 300,
+    });
+    expect((await post(r, "/v1/logs", JSON.stringify({ resourceLogs: [] }))).status).toBe(200);
+    const startedAt = Date.now();
+    await r.close();
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    hanging.closeAllConnections();
+  });
+
+  it("remembers at most 64 transcript paths per task and attempt", async () => {
+    const r = await start();
+    for (let index = 0; index < 70; index += 1) {
+      const response = await post(
+        r,
+        "/hook/T1/1",
+        JSON.stringify({ session_id: "s1", hook_event_name: "Stop", transcript_path: `/t/${index}.jsonl` })
+      );
+      expect(response.status).toBe(200);
+    }
+    const seen = r.transcripts("T1", 1);
+    expect(seen).toHaveLength(TELEMETRY_RECEIVER_MAX_TRANSCRIPTS);
+    expect(seen[0]?.path).toBe("/t/0.jsonl");
+    expect(seen.at(-1)?.path).toBe("/t/63.jsonl");
+    expect(r.transcripts("T1", 2)).toEqual([]);
   });
 
   it("rejects when the port cannot bind", async () => {

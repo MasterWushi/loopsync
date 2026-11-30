@@ -1,9 +1,10 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { redactSecretsCounted } from "../guards/circuit-breaker.js";
 import { emitEvent, emitRedaction } from "./index.js";
 import { telemetryDirectory } from "./paths.js";
-import type { TelemetryContext } from "./writer.js";
+import { appendTelemetry, type TelemetryContext } from "./writer.js";
 
 /** A transcript path that a Claude Code hook reported (see `TelemetryReceiver.transcripts`). */
 export interface TranscriptSource {
@@ -40,20 +41,69 @@ export function transcriptFileName(
 }
 
 /**
+ * Directories a transcript may live in: `$CLAUDE_CONFIG_DIR/projects` (when set) and
+ * `~/.claude/projects`.
+ */
+export function claudeProjectsRoots(env: NodeJS.ProcessEnv = process.env): string[] {
+  const roots: string[] = [];
+  const configDir = env.CLAUDE_CONFIG_DIR?.trim();
+  if (configDir) roots.push(resolve(configDir, "projects"));
+  roots.push(join(homedir(), ".claude", "projects"));
+  return roots;
+}
+
+function isInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/** Real path of each root that exists; a missing root allows nothing. */
+async function realRoots(roots: readonly string[]): Promise<string[]> {
+  const resolved: string[] = [];
+  for (const root of roots) {
+    try {
+      resolved.push(await realpath(root));
+    } catch {
+      // Missing root.
+    }
+  }
+  return resolved;
+}
+
+export interface CopyTranscriptsOptions {
+  /** Allowed transcript directories. Default: `claudeProjectsRoots()`. */
+  readonly allowedRoots?: readonly string[];
+}
+
+/**
  * Copy each transcript, redacted, to `.loopsync/telemetry/<runId>/transcripts/`. A file that
- * cannot be read writes a `transcript.missing` event. Never throws. Returns the copied paths.
+ * cannot be read writes a `transcript.missing` event. A file whose real path is not inside an
+ * allowed root (the Claude projects directories) writes a `transcript.rejected` event and is
+ * skipped. Never throws. Returns the copied paths.
  */
 export async function copyTranscripts(
   ctx: TelemetryContext,
-  transcripts: readonly TranscriptSource[]
+  transcripts: readonly TranscriptSource[],
+  options: CopyTranscriptsOptions = {}
 ): Promise<string[]> {
   if (ctx.enabled === false || ctx.taskId === undefined || ctx.attempt === undefined) return [];
+  const roots = await realRoots(options.allowedRoots ?? claudeProjectsRoots());
   const copied: string[] = [];
   for (const transcript of transcripts) {
     try {
       let text: string;
       try {
-        text = await readFile(transcript.path, "utf8");
+        const real = await realpath(transcript.path);
+        if (!roots.some((root) => isInside(root, real))) {
+          await appendTelemetry(ctx, "events", "transcript.rejected", {
+            source: transcript.source,
+            sessionId: transcript.sessionId ?? null,
+            path: transcript.path,
+            reason: "outside Claude projects directory",
+          });
+          continue;
+        }
+        text = await readFile(real, "utf8");
       } catch (error) {
         await emitEvent(ctx, "transcript.missing", {
           source: transcript.source,

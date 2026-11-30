@@ -2,14 +2,42 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { redactSecretsCounted } from "../guards/circuit-breaker.js";
+import { TELEMETRY_TOKEN_ENV } from "../telemetry/claude-config.js";
 import { truncateLoudly } from "../verify/tier1.js";
 import type { HarnessCommand, HarnessLaunchOptions, HarnessResult } from "./types.js";
 
 const KILL_GRACE_MS = 2000;
 const DEFAULT_EXCERPT_CHARS = 4000;
 
+/**
+ * Worker env values loopsync knows are secret, with their redaction markers. The full OTLP
+ * headers value goes first because it contains the token.
+ */
+const KNOWN_SECRET_ENV: ReadonlyArray<readonly [string, string]> = [
+  ["OTEL_EXPORTER_OTLP_HEADERS", "[REDACTED:otlp-headers]"],
+  [TELEMETRY_TOKEN_ENV, "[REDACTED:telemetry-token]"],
+];
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Replace the known secret values from `env` (the telemetry token, OTLP headers), then apply `redactSecrets`. */
+export function redactWorkerOutput(
+  text: string,
+  env: Record<string, string> | undefined
+): { text: string; count: number } {
+  let out = text;
+  let known = 0;
+  for (const [key, marker] of KNOWN_SECRET_ENV) {
+    const value = env?.[key];
+    if (!value) continue;
+    const parts = out.split(value);
+    known += parts.length - 1;
+    out = parts.join(marker);
+  }
+  const redacted = redactSecretsCounted(out);
+  return { text: redacted.text, count: redacted.count + known };
 }
 
 /**
@@ -83,7 +111,7 @@ export async function launchHarness(
       }
       settled = true;
       cleanup();
-      const { text: redacted, count: redactions } = redactSecretsCounted(chunks.join(""));
+      const { text: redacted, count: redactions } = redactWorkerOutput(chunks.join(""), command.env);
       try {
         await writeFile(options.logPath, redacted, "utf8");
       } catch (error) {
@@ -98,7 +126,7 @@ export async function launchHarness(
         logPath: options.logPath,
         excerpt,
         redactions,
-        stdout: redactSecretsCounted(stdoutChunks.join("")).text,
+        stdout: redactWorkerOutput(stdoutChunks.join(""), command.env).text,
       });
     });
   });
