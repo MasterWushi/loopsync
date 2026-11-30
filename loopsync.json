@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "project": {
+    "defaultBranch": "main"
+  },
+  "verification": {
+    "tier1": [
+      {
+        "id": "typecheck",
+        "cmd": "npm run typecheck",
+        "timeoutSec": 180,
+        "required": true
+      },
+      {
+        "id": "test",
+        "cmd": "npm run test",
+        "timeoutSec": 180,
+        "required": true
+      },
+      {
+        "id": "build",
+        "cmd": "npm run build",
+        "timeoutSec": 180,
+        "required": true
+      }
+    ]
+  }
+}

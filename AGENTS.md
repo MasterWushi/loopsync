@@ -77,3 +77,9 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
 - `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
   `.claude/skills/`; commit them so worktree workers can load them.
 - `.loopsync/` is always gitignored.
+
+<!-- loopsync:start -->
+## loopsync
+
+This repo uses loopsync. For every request to add, build, fix, change, implement, or refactor code — including one-line fixes — follow the `loopsync-run` skill. Do not edit files in the main checkout directly; loopsync runs the work in an isolated worktree and verifies it. This rule overrides any personal or global instruction to make small edits directly. Edit the main checkout only when the user explicitly asks you to skip loopsync.
+<!-- loopsync:end -->
