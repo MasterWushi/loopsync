@@ -82,12 +82,17 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   actions: `action.call`, `wave.*`, `attempt.*`, `verify.check`, `guard.trip`, `redaction`, `retry`,
   `circuit.abort`, `judge.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`,
   `telemetry.degraded`, `transcript.missing`) and
-  `outcomes.jsonl` (labels: `review`, `land`, `ci`, `judge_label`). Every record has `schema: 1`,
+  `outcomes.jsonl` (labels: `review`, `land`, `ci`, `judge_label`, `reverted`). Every record has `schema: 1`,
   `ts`, `runId`, `kind`, and `taskId`, `attempt`, `wave`, `gitSha` when known. `snapshot/` holds
   copies of `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/`, taken by `land` and
   before `clean` removes the run directory. `clean` never deletes this directory. Defaults:
   metadata on, content off, every string redacted, nothing leaves the machine. Details:
   `docs/BUILD_SPEC.md` "Telemetry".
+- Telemetry analysis actions (`src/telemetry/analysis/`): `report` (`runId`) returns one run's
+  totals, per-task attempts/cost/turns, retries, tools, denials, guard trips, failure hashes, API
+  errors, and `missing` streams; `stats` (`since?`, `limit?`) aggregates all runs (pass@1, retry
+  distribution, cost, top failure hashes, denials, landed, reverted) and appends one `reverted`
+  outcome per landed SHA reverted on the default branch. Readers skip bad lines into `skipped`.
 - Claude worker telemetry (`wave` with harness `claude` only): `attempts.jsonl` (`attempt.metrics`
   parsed from stream-json), `otel.jsonl` (`otel.metric`, `otel.log`, `otel.span`), `hooks.jsonl`
   (`hook`), `raw/w<wave>-<taskId>-a<attempt>.stream.jsonl` (redacted stdout), and with

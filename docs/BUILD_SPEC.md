@@ -219,6 +219,7 @@ Other files in the same directory:
 | `land` | `land` | `landedSha`, `baseBranch` |
 | `ci` | `ci`, only for a final conclusion | `conclusion`, `pr`, `sha` |
 | `judge_label` | `judge-label`; `land` when it labels Tier 3 records | `label`, `source`, `sha` (when given), `labeled`. From `land`: `label: "pass"`, `source: "human"`, `sha` is the landed SHA. |
+| `reverted` | `stats` revert check | `landedSha`, `revertSha` (the commit whose message contains `This reverts commit <landedSha>`), `ref` (default branch, else `HEAD`). At most one per landed SHA. |
 
 **Claude worker capture.** Only for `wave` with harness `claude` and `telemetry.enabled` not `false`. The frozen harnesses (Codex, Pi, OpenCode) get no telemetry argv or env.
 
@@ -249,6 +250,12 @@ Other files in the same directory:
 * The receiver token is random per wave and lives only in the worker env. It never appears in argv, logs, settings files, or dry-run output. Before any write, `launchHarness` replaces the token value (`LOOPSYNC_TELEMETRY_TOKEN`) with `[REDACTED:telemetry-token]` and the full `OTEL_EXPORTER_OTLP_HEADERS` value with `[REDACTED:otlp-headers]` in worker stdout, the combined worker log, and so the raw stream file, also when a worker prints its env. These replacements count in the `worker.log` `redaction` event.
 * Nothing leaves the machine unless `telemetry.export.endpoint` is set. The receiver listens on `127.0.0.1` only.
 * Telemetry never throws into the caller and never changes an action, wave, or verify result. A bad `runId`, an unserializable value, or an I/O error drops the record. Appends to one file are serialized, so parallel writes never interleave.
+
+**Analysis (`report`, `stats`).** Two registry actions (CLI and MCP) read the telemetry back. The library is `src/telemetry/analysis/`; the actions are `src/actions/report.ts` and `src/actions/stats.ts`. Readers never throw on bad data: they skip malformed lines and records with `schema` > 1 and count them in `skipped`.
+
+* `loopsync report --run-id <id>` (`runId`) reads `.loopsync/telemetry/<runId>/` and its `snapshot/tasks.json`. It returns `totals` (`costUsd`, `wallMs`, `agentMs`, `verifyMs`, `tokens` by type, `cacheHitRate`), `tasks` (per task: `attempts`, `outcome`, `costUsd`, `turns`, `failureHashes`), `retries`, `toolCalls` and `toolDenials` by tool, `guardTrips` by guard, `topFailureHashes`, `apiErrors`, `missing` (absent streams), and `skipped`.
+* `loopsync stats [--since <ISO date>] [--limit <n>]` reads every `.loopsync/telemetry/*/` and returns `runs`, `tasks`, `passAt1` (tasks that passed on attempt 1 / all tasks), `retryDistribution`, `totalCostUsd`, `costPerPassedTaskUsd`, the top 10 failure hashes, `toolDenials`, `landed`, `reverted`, and `skipped`. It also runs the revert check: for each `land` outcome, when the default branch (or the land's `baseBranch`) has a commit whose message contains `This reverts commit <landedSha>`, it appends one `reverted` outcome to that run (idempotent).
+* Without `--json` the CLI prints a short table (`markdown` field of the result).
 
 ### Core TypeScript Interfaces (`src/adapters/types.ts`)
 ```typescript

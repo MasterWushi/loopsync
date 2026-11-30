@@ -20,6 +20,8 @@ import { reviewsAction } from "./reviews.js";
 import { ciAction } from "./ci.js";
 import { loopsAction } from "./loops.js";
 import { taskAction } from "./task.js";
+import { reportAction } from "./report.js";
+import { statsAction } from "./stats.js";
 
 export type RegistryAction = ActionDefinition<z.ZodTypeAny, unknown>;
 
@@ -54,6 +56,8 @@ export const actions: readonly RegistryAction[] = [
   asRegistryAction(ciAction),
   asRegistryAction(loopsAction),
   asRegistryAction(taskAction),
+  asRegistryAction(reportAction),
+  asRegistryAction(statsAction),
 ];
 
 export function getAction(name: string): RegistryAction | undefined {
