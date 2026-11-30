@@ -21,7 +21,9 @@ export type TelemetryEventKind =
   | "pr.open"
   | "land"
   | "clean"
-  | "ci.result";
+  | "ci.result"
+  | "telemetry.degraded"
+  | "transcript.missing";
 
 /** Label kinds in `outcomes.jsonl`. */
 export type TelemetryOutcomeKind = "review" | "land" | "ci" | "judge_label";

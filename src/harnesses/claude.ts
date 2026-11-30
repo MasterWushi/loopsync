@@ -18,6 +18,8 @@ export interface ClaudeLaunchOptions {
   extraAllowedTools?: readonly string[];
   /** Model id for `--model`; absent leaves the Claude Code default. */
   model?: string;
+  /** Extra settings file (telemetry hooks) passed as `--settings`. */
+  settingsPath?: string;
 }
 
 export interface ClaudeMcpConfigOptions {
@@ -113,6 +115,7 @@ export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
     "--mcp-config",
     options.mcpConfigPath,
     ...(isolate ? ["--setting-sources", "project,local", "--strict-mcp-config"] : []),
+    ...(options.settingsPath ? ["--settings", options.settingsPath] : []),
     "--permission-mode",
     options.permissionMode ?? "dontAsk",
     "--output-format",
@@ -143,6 +146,7 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
       maxBudgetUsd: options.maxBudgetUsd,
       permissionMode: options.mode === "plan" ? "plan" : "dontAsk",
       inheritUserSettings: options.inheritUserSettings,
+      ...(options.telemetrySettingsPath ? { settingsPath: options.telemetrySettingsPath } : {}),
       ...(options.model ? { model: options.model } : {}),
       ...(options.mode === "plan"
         ? {}
@@ -151,6 +155,8 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
             extraAllowedTools: options.extraAllowedTools,
           }),
     }),
+    // Telemetry env carries the receiver token: env only, never argv.
+    ...(options.telemetryEnv ? { env: { ...options.telemetryEnv } } : {}),
   };
 }
 

@@ -374,6 +374,47 @@ describe("harness isolation from user settings", () => {
     ]);
   });
 
+  for (const inheritUserSettings of [false, true]) {
+    it(`adds the telemetry --settings file with inheritUserSettings=${inheritUserSettings} and never --bare`, () => {
+      const settingsPath = "/repo/.loopsync/runs/r/telemetry/T1-a1.settings.json";
+      const token = "tok-secret-123";
+      const command = getHarness("claude").buildArgv({
+        ...base,
+        inheritUserSettings,
+        telemetrySettingsPath: settingsPath,
+        telemetryEnv: { LOOPSYNC_TELEMETRY_TOKEN: token, CLAUDE_CODE_ENABLE_TELEMETRY: "1" },
+      });
+      const index = command.args.indexOf("--settings");
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(command.args[index + 1]).toBe(settingsPath);
+      expect(command.args).not.toContain("--bare");
+      expect(command.args.includes("--setting-sources")).toBe(!inheritUserSettings);
+      expect(command.args.join(" ")).not.toContain(token);
+      expect(command.env).toEqual({
+        LOOPSYNC_TELEMETRY_TOKEN: token,
+        CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+      });
+    });
+  }
+
+  it("adds no --settings and no env without telemetry options", () => {
+    const command = getHarness("claude").buildArgv(base);
+    expect(command.args).not.toContain("--settings");
+    expect(command.env).toBeUndefined();
+  });
+
+  it("ignores telemetry options in the frozen harnesses", () => {
+    const telemetry = {
+      telemetrySettingsPath: "/s.json",
+      telemetryEnv: { LOOPSYNC_TELEMETRY_TOKEN: "tok" },
+    };
+    for (const name of ["codex", "pi", "opencode"] as const) {
+      expect(getHarness(name).buildArgv({ ...base, ...telemetry })).toEqual(
+        getHarness(name).buildArgv(base)
+      );
+    }
+  });
+
   it("isolates Codex and drops the flags when inheritUserSettings is true", () => {
     const isolated = getHarness("codex").buildArgv(base).args;
     expect(isolated).toContain("--ignore-user-config");

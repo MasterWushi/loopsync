@@ -39,4 +39,27 @@ describe("launchHarness worker environment", () => {
     expect(result.exitCode).toBe(0);
     expect((await readFile(logPath, "utf8")).trim()).toBe("1:kept");
   });
+
+  it("keeps redacted stdout apart from the combined log", async () => {
+    const logPath = join(dir, "worker.log");
+    const secret = `ghp_${"a1B2c3D4e5".repeat(3)}`;
+    const result = await launchHarness(
+      {
+        cmd: process.execPath,
+        args: [
+          "-e",
+          `process.stdout.write("out ${secret}\\n"); process.stderr.write("err\\n");`,
+        ],
+      },
+      { cwd: dir, prompt: "", mode: "work", timeoutSec: 10, mcpConfigDir: dir, logPath }
+    );
+
+    expect(result.stdout).toContain("out ");
+    expect(result.stdout).not.toContain(secret);
+    expect(result.stdout).not.toContain("err");
+    const log = await readFile(logPath, "utf8");
+    expect(log).toContain("out ");
+    expect(log).toContain("err");
+    expect(log).not.toContain(secret);
+  });
 });

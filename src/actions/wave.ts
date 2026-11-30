@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { access, readFile, realpath } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineAction, type ActionContext } from "./define-action.js";
@@ -38,12 +38,18 @@ import {
   type VerificationReceipt,
 } from "../state/store.js";
 import {
+  appendTelemetry,
   childTelemetryContext,
   createTelemetryContext,
   emitEvent,
   emitRedaction,
+  telemetryDirectory,
   type TelemetryContext,
 } from "../telemetry/index.js";
+import { buildClaudeTelemetryEnv, writeClaudeTelemetrySettings } from "../telemetry/claude-config.js";
+import { parseClaudeStream } from "../telemetry/claude-stream.js";
+import { startTelemetryReceiver, type TelemetryReceiver } from "../telemetry/receiver.js";
+import { copyTranscripts } from "../telemetry/transcripts.js";
 
 export const waveInputSchema = z
   .object({
@@ -103,6 +109,102 @@ export interface WaveDeps {
   /** Delay between worker starts. Defaults to `wave.fanoutStaggerMs` from config. */
   staggerMs?: number;
   delay: (ms: number) => Promise<void>;
+  /** Telemetry receiver factory; tests replace it to simulate a bind failure. */
+  startTelemetryReceiver?: typeof startTelemetryReceiver;
+}
+
+/** Claude worker telemetry for one wave; present only for harness claude with telemetry on. */
+interface ClaudeWorkerTelemetry {
+  /** Null when the receiver could not bind: no OTLP env and no hooks settings. */
+  receiver: TelemetryReceiver | null;
+  runDir: string;
+  content: boolean;
+}
+
+/** `<runDir>/telemetry/<taskId>-a<attempt>.settings.json`: the per-attempt hooks settings file. */
+function claudeTelemetrySettingsPath(runDir: string, taskId: string, attempt: number): string {
+  return join(runDir, "telemetry", `${taskId}-a${attempt}.settings.json`);
+}
+
+/** Write the hooks settings and build the OTLP env for one Claude attempt. Never throws. */
+async function prepareClaudeTelemetry(
+  telemetry: ClaudeWorkerTelemetry,
+  ctx: TelemetryContext,
+  taskId: string
+): Promise<{ telemetryEnv?: Record<string, string>; telemetrySettingsPath?: string }> {
+  const { receiver } = telemetry;
+  if (!receiver) {
+    return {};
+  }
+  const attempt = ctx.attempt ?? 1;
+  const settingsPath = claudeTelemetrySettingsPath(telemetry.runDir, taskId, attempt);
+  try {
+    await writeClaudeTelemetrySettings(settingsPath, { baseUrl: receiver.url, taskId, attempt });
+  } catch (error) {
+    await emitEvent(ctx, "telemetry.degraded", {
+      reason: "settings_write_failed",
+      error: errorMessage(error),
+    });
+    return {};
+  }
+  return {
+    telemetrySettingsPath: settingsPath,
+    telemetryEnv: buildClaudeTelemetryEnv({
+      endpoint: receiver.url,
+      token: receiver.token,
+      runId: ctx.runId,
+      taskId,
+      attempt,
+      wave: ctx.wave ?? 0,
+      content: telemetry.content,
+    }),
+  };
+}
+
+/**
+ * After a Claude attempt: save redacted stdout under `raw/`, write `attempt.metrics`, and with
+ * `telemetry.content` copy the transcripts the hooks reported. Never throws.
+ */
+async function recordClaudeAttempt(
+  telemetry: ClaudeWorkerTelemetry,
+  ctx: TelemetryContext,
+  taskId: string,
+  result: HarnessResult
+): Promise<void> {
+  if (ctx.enabled === false) {
+    return;
+  }
+  const attempt = ctx.attempt ?? 1;
+  const stdout = result.stdout ?? "";
+  try {
+    const rawDir = join(telemetryDirectory(ctx.repoRoot, ctx.runId), "raw");
+    await mkdir(rawDir, { recursive: true });
+    await writeFile(
+      join(rawDir, `w${ctx.wave ?? 0}-${taskId}-a${attempt}.stream.jsonl`),
+      stdout,
+      { encoding: "utf8", mode: 0o600 }
+    );
+  } catch {
+    // Telemetry never fails an attempt.
+  }
+  try {
+    await appendTelemetry(
+      ctx,
+      "attempts",
+      "attempt.metrics",
+      { ...parseClaudeStream(stdout, { content: telemetry.content }) }
+    );
+    const { receiver } = telemetry;
+    if (receiver) {
+      // Hooks may still be in flight when the worker exits.
+      await receiver.flush();
+      if (telemetry.content) {
+        await copyTranscripts(ctx, receiver.transcripts(taskId, attempt));
+      }
+    }
+  } catch {
+    // Telemetry never fails an attempt.
+  }
 }
 
 export const DEFAULT_WAVE_DEPS: WaveDeps = {
@@ -465,6 +567,8 @@ async function launchWorker(
     signal?: AbortSignal;
     /** Context for this task's attempt (taskId, attempt, wave, gitSha already set). */
     telemetry: TelemetryContext;
+    /** Claude worker telemetry (OTLP env, hooks settings, stream capture); absent otherwise. */
+    claudeTelemetry?: ClaudeWorkerTelemetry;
   }
 ): Promise<WorkerOutcome> {
   const startedAt = Date.now();
@@ -510,8 +614,12 @@ async function runWorkerAttempt(
     config: options.config.harness.toolPruning,
     cwd: entry.worktreePath,
   });
+  const telemetryLaunch = options.claudeTelemetry
+    ? await prepareClaudeTelemetry(options.claudeTelemetry, options.telemetry, entry.task.id)
+    : {};
   try {
     result = await getHarness(options.harness).launch({
+      ...telemetryLaunch,
       cwd: entry.worktreePath,
       prompt: entry.prompt,
       mode: "work",
@@ -536,6 +644,9 @@ async function runWorkerAttempt(
       failureHash: hashText(reason, entry.worktreePath),
       warnings: pruned.warnings,
     };
+  }
+  if (options.claudeTelemetry) {
+    await recordClaudeAttempt(options.claudeTelemetry, options.telemetry, entry.task.id, result);
   }
   const outcome = await inspectWorker(entry, result, options);
   return pruned.warnings.length
@@ -837,6 +948,8 @@ export async function executeWave(
     config: config.telemetry,
     gitSha: preWaveSha,
   });
+  const claudeTelemetryOn = input.harness === "claude" && config.telemetry?.enabled !== false;
+  const telemetryContent = config.telemetry?.content === true;
 
   const baseResult = {
     runId,
@@ -998,6 +1111,16 @@ export async function executeWave(
           extraAllowedTools: pruned.tools,
           extraMcpServers: pruned.servers,
           ...(model ? { model } : {}),
+          // The plan shows the settings path; the token exists only in a live wave's env.
+          ...(claudeTelemetryOn
+            ? {
+                telemetrySettingsPath: claudeTelemetrySettingsPath(
+                  runDirectory(repoRoot, runId),
+                  entry.task.id,
+                  entry.task.attempts + 1
+                ),
+              }
+            : {}),
         })
       );
       plan.push({
@@ -1045,6 +1168,45 @@ export async function executeWave(
   });
   const taskTelemetry = (task: Task): TelemetryContext =>
     childTelemetryContext(waveTelemetry, { taskId: task.id, attempt: task.attempts + 1 });
+
+  // One receiver per wave for Claude OTLP data and HTTP hooks. A bind failure degrades
+  // telemetry and never fails the wave.
+  let claudeTelemetry: ClaudeWorkerTelemetry | undefined;
+  let openReceiver: TelemetryReceiver | null = null;
+  let exportErrors = 0;
+  if (claudeTelemetryOn) {
+    try {
+      openReceiver = await (deps.startTelemetryReceiver ?? startTelemetryReceiver)({
+        ctx: waveTelemetry,
+        content: telemetryContent,
+        export: config.telemetry?.export ?? null,
+      });
+    } catch (error) {
+      await emitEvent(waveTelemetry, "telemetry.degraded", {
+        reason: "receiver_bind_failed",
+        error: errorMessage(error),
+      });
+    }
+    claudeTelemetry = {
+      receiver: openReceiver,
+      runDir: runDirectory(repoRoot, runId),
+      content: telemetryContent,
+    };
+  }
+  const closeReceiver = async (): Promise<void> => {
+    const receiver = openReceiver;
+    openReceiver = null;
+    if (!receiver) {
+      return;
+    }
+    try {
+      await receiver.flush();
+    } catch {
+      // Close anyway.
+    }
+    exportErrors = receiver.exportErrors();
+    await receiver.close();
+  };
 
   try {
     // Recreate worker worktrees from the candidate HEAD. Stale workers from a crashed
@@ -1107,6 +1269,7 @@ export async function executeWave(
         mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         telemetry: taskTelemetry(entry.task),
+        ...(claudeTelemetry ? { claudeTelemetry } : {}),
       })
     );
     for (const outcome of launched) {
@@ -1264,6 +1427,7 @@ export async function executeWave(
     } catch {
       // The original error is more useful than a secondary state-write error.
     }
+    await closeReceiver();
     await emitEvent(waveTelemetry, "wave.end", {
       harness: input.harness,
       model: model ?? null,
@@ -1272,9 +1436,11 @@ export async function executeWave(
       passed: false,
       errorName: error instanceof Error ? error.name : "Error",
       durationMs: Date.now() - waveStartedAt,
+      ...(claudeTelemetry ? { exportErrors } : {}),
     });
     throw error;
   } finally {
+    await closeReceiver();
     await cleanupWorkers(repoRoot, workerEntries, warnings);
     await writeExecutionMd(repoRoot, runId, tasksAfter);
   }
@@ -1325,6 +1491,7 @@ export async function executeWave(
       counts,
       durationMs: Date.now() - waveStartedAt,
       ...(abortReason ? { abortReason } : {}),
+      ...(claudeTelemetry ? { exportErrors } : {}),
     }
   );
 

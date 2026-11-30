@@ -37,6 +37,13 @@ export interface HarnessLaunchOptions {
    * servers are skipped outside Claude.
    */
   extraMcpServers?: Record<string, Record<string, unknown>>;
+  /**
+   * Claude only: telemetry env vars (OTLP endpoint, token, resource attributes) merged into the
+   * spawn env. Never put in argv. Other harnesses ignore the field.
+   */
+  telemetryEnv?: Record<string, string>;
+  /** Claude only: hooks settings file passed as `--settings <path>`. Other harnesses ignore it. */
+  telemetrySettingsPath?: string;
 }
 
 export interface HarnessResult {
@@ -47,6 +54,8 @@ export interface HarnessResult {
   excerpt: string;
   /** Secrets replaced in the spilled log; absent when the launcher does not count them. */
   redactions?: number;
+  /** Worker stdout alone (no stderr), redacted. The combined log at `logPath` is unchanged. */
+  stdout?: string;
 }
 
 export interface HarnessCommand {

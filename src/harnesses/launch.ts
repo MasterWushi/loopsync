@@ -15,6 +15,7 @@ function errorMessage(error: unknown): string {
 /**
  * Spawn a harness with an argv array (never a shell), enforce the timeout with
  * SIGTERM then SIGKILL, spill redacted output to `logPath`, and return a loud excerpt.
+ * Stdout is also kept on its own, redacted, in `HarnessResult.stdout`.
  */
 export async function launchHarness(
   command: HarnessCommand,
@@ -32,6 +33,7 @@ export async function launchHarness(
       stdio: ["ignore", "pipe", "pipe"],
     });
     const chunks: string[] = [];
+    const stdoutChunks: string[] = [];
     let timedOut = false;
     let settled = false;
     let killTimer: NodeJS.Timeout | undefined;
@@ -59,7 +61,11 @@ export async function launchHarness(
       options.signal?.addEventListener("abort", onAbort, { once: true });
     }
 
-    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk.toString()));
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const text = chunk.toString();
+      chunks.push(text);
+      stdoutChunks.push(text);
+    });
     child.stderr?.on("data", (chunk: Buffer) => chunks.push(chunk.toString()));
 
     child.on("error", (error) => {
@@ -92,6 +98,7 @@ export async function launchHarness(
         logPath: options.logPath,
         excerpt,
         redactions,
+        stdout: redactSecretsCounted(stdoutChunks.join("")).text,
       });
     });
   });
