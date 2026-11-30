@@ -32,6 +32,7 @@ describe("actions", () => {
       "pr",
       "reviews",
       "ci",
+      "loops",
     ]);
     expect(getAction("probe")).toBeDefined();
     expect(getAction("missing")).toBeUndefined();
@@ -172,7 +173,14 @@ describe("actions", () => {
       expect(tasks.runId).toBe("issue-42");
       expect(tasks.baseBranch).toBe("main");
       expect(tasks.specSha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(tasks.tasks).toEqual([]);
+      expect(tasks.tasks).toHaveLength(1);
+      expect(tasks.tasks[0]).toMatchObject({
+        id: "T1",
+        wave: 0,
+        title: "Add thing",
+        status: "pending",
+        attempts: 0,
+      });
 
       const execution = await readFile(result.executionPath, "utf8");
       expect(execution).toContain("# EXECUTION — issue-42");

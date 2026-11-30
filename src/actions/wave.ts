@@ -35,6 +35,8 @@ export const waveInputSchema = z
     harness: z.enum(harnessNames).default("claude"),
     maxWorkers: z.coerce.number().int().positive().default(4),
     dryRun: z.boolean().default(false),
+    /** Extra Markdown appended to the dynamic worker prompt suffix (for example a LOOPS.md body). */
+    promptSuffix: z.string().optional(),
   })
   .strict();
 
@@ -212,6 +214,7 @@ async function buildWorkerPrompt(options: {
   task: Task;
   budget: TasksJson["budget"];
   maxRetries: number;
+  promptSuffix?: string;
 }): Promise<string> {
   const runDir = runDirectory(options.repoRoot, options.runId);
   const logDir = logsDir(options.repoRoot, options.runId);
@@ -254,6 +257,12 @@ async function buildWorkerPrompt(options: {
     dynamic.push("## Last candidate verification failure (tail)", verifyTail);
   }
   sections.push(dynamic.join("\n\n"));
+
+  // The free Markdown after a loop's yaml block is dynamic, so it never touches the
+  // cacheable static prefix.
+  if (options.promptSuffix?.trim()) {
+    sections.push(options.promptSuffix.trim());
+  }
 
   return sections.join("\n\n");
 }
@@ -723,6 +732,7 @@ export async function executeWave(
         task: entry.task,
         budget: tasksJson.budget,
         maxRetries: config.circuitBreakers.maxWaveRetries,
+        ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
       });
       const argv = harness.buildArgv({
         cwd: entry.worktreePath,
@@ -792,6 +802,7 @@ export async function executeWave(
           task: entry.task,
           budget: tasksJson.budget,
           maxRetries: config.circuitBreakers.maxWaveRetries,
+          ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
         });
         launchEntries.push(entry);
       } catch (error) {

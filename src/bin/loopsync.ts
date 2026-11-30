@@ -38,6 +38,7 @@ function normalizeKey(raw: string): string {
 
 function parseArgv(argv: string[]): ParsedCli {
   const parsed: ParsedCli = { command: null, input: {}, json: false, help: false, version: false };
+  const positionals: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--json") {
@@ -76,7 +77,25 @@ function parseArgv(argv: string[]): ParsedCli {
       parsed.command = arg;
       continue;
     }
-    throw new Error(`Unexpected argument: ${arg}`);
+    positionals.push(arg);
+  }
+
+  // `loops` takes a mandatory sub-verb: `loops list` or `loops run <name>`.
+  if (positionals.length > 0) {
+    if (parsed.command !== "loops") {
+      throw new Error(`Unexpected argument: ${positionals[0]}`);
+    }
+    for (const positional of positionals) {
+      if (parsed.input.op === undefined) {
+        parsed.input.op = positional;
+        continue;
+      }
+      if (parsed.input.name === undefined) {
+        parsed.input.name = positional;
+        continue;
+      }
+      throw new Error(`Unexpected argument: ${positional}`);
+    }
   }
   return parsed;
 }
@@ -103,8 +122,17 @@ function usage(): string {
 
 function commandUsage(action: RegistryAction): string {
   const keys = schemaKeys(action);
+  const heading =
+    action.name === "loops"
+      ? [
+          "loopsync loops — List or run LOOPS.md label-triggered loops.",
+          "",
+          "Usage: loopsync loops list",
+          "       loopsync loops run <name> [--dry-run]",
+        ]
+      : [`loopsync ${action.name} — ${action.description}`];
   return [
-    `loopsync ${action.name} — ${action.description}`,
+    ...heading,
     "",
     keys.length > 0
       ? `Options: ${keys.map((key) => `--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(", ")}`

@@ -147,7 +147,21 @@ export const startAction = defineAction({
         maxRunWallClockSec: config.circuitBreakers.maxRunWallClockSec,
         maxRunUsd: config.circuitBreakers.maxRunUsd,
       },
-      tasks: [],
+      // Seed one task from the issue when no plan exists yet. `loops` relies on this to
+      // run a single wave without an external planner.
+      tasks: [
+        {
+          id: "T1",
+          wave: 0,
+          title: issue.title,
+          dependsOn: [],
+          ownedPaths: [],
+          status: "pending",
+          attempts: 0,
+          failureHashes: [],
+          commitSha: null,
+        },
+      ],
     };
     const tasksFile = await writeTasks(repoRoot, runId, tasks);
     const executionFile = await writeExecutionMd(repoRoot, runId, tasks);

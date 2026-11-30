@@ -5,7 +5,7 @@ An open-source, stack-agnostic, GitHub-native agent substrate: CLI + MCP server 
 loopsync does not run models. It gives any coding harness (Claude Code, Codex CLI, Pi, OpenCode)
 repo isolation, closed-loop verification, durable on-disk state, and GitHub lifecycle automation.
 
-Status: **Weekend MVP in progress.** See [`docs/BUILD_SPEC.md`](docs/BUILD_SPEC.md).
+Status: **Weekend MVP done; V1 built.** See [`docs/BUILD_SPEC.md`](docs/BUILD_SPEC.md) and [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md).
 
 ## Primitives
 
@@ -18,6 +18,36 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync verify` | Run Tier 1 checks, drift check, protected-path guard; write a receipt |
 | `loopsync drift` | Side-effect-free `git merge-tree` drift check |
 | `loopsync pr` | Require a passing receipt for `HEAD`, then open a Draft PR |
+| `loopsync wave --run-id <id>` | Run one wave: parallel workers in isolated worktrees, integrate, verify the candidate |
+| `loopsync reviews --run-id <id>` | Fetch unresolved PR review threads (GraphQL) |
+| `loopsync ci --run-id <id> [--rerun-infra]` | Fetch failed CI logs; rerun infra failures once |
+| `loopsync baseline [--ref <base>]` | Record existing Tier 1 failures so `verify` subtracts them |
+| `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
+
+## Loops
+
+Commit a `LOOPS.md` file. Each `## <name>` section has a fenced `yaml` block and free Markdown
+that is appended to the worker prompt:
+
+````markdown
+## fix
+```yaml
+trigger: { label: "loopsync:fix" }
+harness: claude
+maxIssues: 1
+```
+
+Prefer the smallest change. Never merge.
+````
+
+```bash
+loopsync loops list
+loopsync loops run fix --dry-run
+loopsync loops run fix
+```
+
+A run is sequential per issue: `start`, waves until every task is done, `verify`, then a Draft
+PR. It stops at the first circuit-breaker trip and never merges.
 
 ## Development
 

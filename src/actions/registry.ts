@@ -9,6 +9,7 @@ import { driftAction } from "./drift.js";
 import { prAction } from "./pr.js";
 import { reviewsAction } from "./reviews.js";
 import { ciAction } from "./ci.js";
+import { loopsAction } from "./loops.js";
 
 export type RegistryAction = ActionDefinition<z.ZodTypeAny, unknown>;
 
@@ -32,6 +33,7 @@ export const actions: readonly RegistryAction[] = [
   asRegistryAction(prAction),
   asRegistryAction(reviewsAction),
   asRegistryAction(ciAction),
+  asRegistryAction(loopsAction),
 ];
 
 export function getAction(name: string): RegistryAction | undefined {
