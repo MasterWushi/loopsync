@@ -9,6 +9,7 @@ import { previewAction } from "../src/actions/preview.js";
 import { prAction } from "../src/actions/pr.js";
 import { startAction, startInputSchema } from "../src/actions/start.js";
 import { readReceipt, readTasks } from "../src/state/store.js";
+import { flushTelemetry, telemetryStreamPath } from "../src/telemetry/index.js";
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
 
 describe("actions", () => {
@@ -132,6 +133,57 @@ describe("actions", () => {
     expect(result.passed).toBe(false);
     expect(result.guard?.ok).toBe(false);
     expect(result.guard?.violations.join(" ")).toMatch(/Protected path modified: secret.txt/);
+  });
+
+  it("reruns a flaky check, records attempts and flaky, and warns near the diff limit", async () => {
+    const marker = join(dir, ".flaky-marker");
+    const script = [
+      "const fs = require('node:fs');",
+      `if (fs.existsSync(${JSON.stringify(marker)})) process.exit(0);`,
+      `fs.writeFileSync(${JSON.stringify(marker)}, '1'); console.log('failure: boom'); process.exit(1);`,
+    ].join("\n");
+    await writeFixture(dir, "flaky.cjs", script);
+    await writeFixture(dir, ".gitignore", ".flaky-marker\n");
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({
+        guards: { maxDiffLines: 10 },
+        verification: {
+          tier1: [
+            { id: "flaky", cmd: `"${process.execPath}" flaky.cjs`, timeoutSec: 30, required: true },
+          ],
+        },
+      })
+    );
+    await initRepo(dir);
+    await git(dir, ["add", "-A"]);
+    await gitCommit(dir, "base");
+    const baseSha = (await git(dir, ["rev-parse", "HEAD"])).trim();
+    await writeFixture(dir, "notes.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+    await git(dir, ["add", "-A"]);
+    await gitCommit(dir, "eight lines");
+
+    const result = await verifyAction.handler({ baseSha, skipDrift: true }, { repoRoot: dir });
+    expect(result.passed).toBe(true);
+    expect(result.tier1[0]).toMatchObject({ passed: true, flaky: true });
+    expect(result.warnings).toEqual([expect.stringMatching(/8 of max 10 lines/)]);
+
+    await flushTelemetry();
+    const events = (await readFile(telemetryStreamPath(dir, "adhoc", "events"), "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const check = events.find((event) => event.kind === "verify.check");
+    expect(check).toMatchObject({
+      checkId: "flaky",
+      passed: true,
+      flaky: true,
+      attempts: [
+        expect.objectContaining({ exitCode: 1, passed: false }),
+        expect.objectContaining({ exitCode: 0, passed: true }),
+      ],
+    });
   });
 
   it("starts a run from an issue with an isolated worktree", async () => {

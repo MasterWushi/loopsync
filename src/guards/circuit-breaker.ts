@@ -145,6 +145,8 @@ export interface DiffGuardOptions {
   protectedPaths?: readonly string[];
   maxDiffFiles?: number;
   maxDiffLines?: number;
+  /** Warn when the diff reaches this share of maxDiffFiles or maxDiffLines (default 0.8). */
+  diffWarnRatio?: number;
   /** Exact repo-relative paths that may match a protected glob without a violation. */
   exemptPaths?: readonly string[];
 }
@@ -156,6 +158,16 @@ export interface DiffGuardResult {
   totalFiles: number;
   totalLines: number;
   violations: string[];
+  /** Near-limit notices: the diff is at or above diffWarnRatio of a size limit, not over it. */
+  warnings?: string[];
+}
+
+function diffLimitHelp(baseSha: string): string {
+  return (
+    `The limit counts the whole run diff since base ${baseSha.slice(0, 12)}, not only the last ` +
+    "change. To continue: land the verified work and start a new run for the rest, or raise " +
+    "guards.maxDiffLines / guards.maxDiffFiles in loopsync.json."
+  );
 }
 
 function expandRenamePaths(raw: string): string[] {
@@ -216,15 +228,22 @@ export async function checkDiffGuard(
     violations.push(`Protected path modified: ${file}`);
   }
 
-  const maxDiffFiles = options.maxDiffFiles ?? 40;
-  if (stats.count > maxDiffFiles) {
-    violations.push(`Diff touches ${stats.count} files (max ${maxDiffFiles})`);
-  }
-
-  const maxDiffLines = options.maxDiffLines ?? 2500;
-  if (stats.lines > maxDiffLines) {
-    violations.push(`Diff changes ${stats.lines} lines (max ${maxDiffLines})`);
-  }
+  const warnings: string[] = [];
+  const ratio = options.diffWarnRatio ?? 0.8;
+  const help = diffLimitHelp(options.baseSha);
+  const sizeCheck = (current: number, max: number, unit: string, verb: string) => {
+    if (current > max) {
+      violations.push(`Diff ${verb} ${current} ${unit} (max ${max}). ${help}`);
+    } else if (current >= Math.ceil(max * ratio)) {
+      warnings.push(
+        `Run diff is near the size limit: ${current} of max ${max} ${unit} ` +
+          `(${Math.round((current / max) * 100)}%, warn at ${Math.round(ratio * 100)}%). ` +
+          "Consider landing the verified work before you add more."
+      );
+    }
+  };
+  sizeCheck(stats.count, options.maxDiffFiles ?? 40, "files", "touches");
+  sizeCheck(stats.lines, options.maxDiffLines ?? 2500, "lines", "changes");
 
   return {
     ok: violations.length === 0,
@@ -233,6 +252,7 @@ export async function checkDiffGuard(
     totalFiles: stats.count,
     totalLines: stats.lines,
     violations,
+    warnings,
   };
 }
 

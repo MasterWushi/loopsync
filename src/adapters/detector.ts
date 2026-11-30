@@ -10,6 +10,8 @@ export const tier1CheckSchema = z.object({
   required: z.boolean().default(true),
   /** Extra env for this check only; overrides the inherited env and the `CI=true` default. */
   env: z.record(z.string()).optional(),
+  /** Reruns of a failed (non-timeout) run; overrides `verification.tier1Retries`. */
+  retries: z.number().int().min(0).max(3).optional(),
 });
 
 export type Tier1Check = z.infer<typeof tier1CheckSchema>;
@@ -182,11 +184,15 @@ export const loopsyncConfigSchema = z.object({
       lockfiles: z.array(z.string()).default([...DEFAULT_LOCKFILES]),
       maxDiffFiles: z.number().int().positive().default(40),
       maxDiffLines: z.number().int().positive().default(2500),
+      /** verify warns when the run diff reaches this share of maxDiffLines or maxDiffFiles. */
+      diffWarnRatio: z.number().gt(0).max(1).default(0.8),
     })
     .default({}),
   verification: z
     .object({
       tier1: z.array(tier1CheckSchema).default([]),
+      /** Reruns of a failed (non-timeout) Tier 1 check before it counts as failed. */
+      tier1Retries: z.number().int().min(0).max(3).default(1),
       tier2: tier2ConfigSchema.default({}),
       tier3: tier3ConfigSchema.default({}),
       extractor: extractorConfigSchema.default({}),

@@ -101,6 +101,8 @@ export interface VerifyResult {
   tier1: VerificationReceipt["tier1"];
   tier3?: VerificationReceipt["tier3"];
   receiptPath: string;
+  /** Non-blocking notices, for example a run diff near guards.maxDiffLines / maxDiffFiles. */
+  warnings: string[];
 }
 
 const AD_HOC_RUN_ID = "adhoc";
@@ -218,9 +220,11 @@ export async function runVerify(
       protectedPaths: config.guards.protectedPaths,
       maxDiffFiles: config.guards.maxDiffFiles,
       maxDiffLines: config.guards.maxDiffLines,
+      diffWarnRatio: config.guards.diffWarnRatio,
       exemptPaths: options.exemptProtectedPaths,
     });
   }
+  const warnings: string[] = [...(guard?.warnings ?? [])];
 
   const tier1: VerificationReceipt["tier1"] = [];
   const requiredResults: CommandResult[] = [];
@@ -247,8 +251,10 @@ export async function runVerify(
         config.circuitBreakers.toolOutputMaxChars,
         {
           config,
+          retries: config.verification.tier1Retries,
           onRedaction: (count) => {
-            redactions = count;
+            // One call per run of the check; reruns write their own logs.
+            redactions += count;
           },
         }
       );
@@ -276,6 +282,9 @@ export async function runVerify(
       passed: result.passed,
       passedWithBaseline: result.passedWithBaseline,
       failureHash: result.failureHash ?? null,
+      // Tier 1 entries are CommandResults; the receipt type does not list the rerun fields.
+      attempts: (result as Partial<CommandResult>).attempts ?? [],
+      flaky: (result as Partial<CommandResult>).flaky ?? false,
     });
   }
   await emitVerifyGuardTrips(telemetry, drift, guard);
@@ -463,6 +472,7 @@ export async function runVerify(
     tier1,
     ...(tier3 ? { tier3 } : {}),
     receiptPath: writtenReceiptPath,
+    warnings,
   };
 }
 

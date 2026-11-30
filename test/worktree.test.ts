@@ -25,15 +25,16 @@ describe("worktree lifecycle", () => {
   beforeEach(async () => {
     base = await makeTempDir("loopsync-worktree-");
     origin = join(base, "origin.git");
-    await git(base, ["init", "--bare", origin]);
 
     repo = join(base, "repo");
     await initRepo(repo);
     await writeFixture(repo, "README.md", "hello\n");
     await git(repo, ["add", "-A"]);
     await gitCommit(repo, "base");
+    // No `git push`: clone the repo into a bare origin, then fetch so origin/main exists.
+    await git(base, ["clone", "--bare", "--quiet", repo, origin]);
     await git(repo, ["remote", "add", "origin", origin]);
-    await git(repo, ["push", "-u", "origin", "main"]);
+    await git(repo, ["fetch", "--quiet", "origin"]);
   });
 
   afterEach(async () => {
@@ -79,7 +80,9 @@ describe("worktree lifecycle", () => {
       /runId must match/
     );
   });
+});
 
+describe("branch name helpers", () => {
   it("strips owner prefixes and rejects empty branches", () => {
     expect(stripOwnerPrefix("octocat:feature/x")).toBe("feature/x");
     expect(stripOwnerPrefix("  feature/x  ")).toBe("feature/x");
