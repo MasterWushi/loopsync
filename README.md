@@ -23,6 +23,7 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync ci --run-id <id> [--rerun-infra]` | Fetch failed CI logs; rerun infra failures once |
 | `loopsync baseline [--ref <base>]` | Record existing Tier 1 failures so `verify` subtracts them |
 | `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
+| `loopsync task list` / `add` / `set` / `retry` / `budget` | List, add, edit, retry, or budget a run's `tasks.json` |
 
 ## Loops
 

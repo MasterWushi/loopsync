@@ -80,9 +80,10 @@ function parseArgv(argv: string[]): ParsedCli {
     positionals.push(arg);
   }
 
-  // `loops` takes a mandatory sub-verb: `loops list` or `loops run <name>`.
+  // `loops` and `task` take a mandatory sub-verb: `loops list`, `loops run <name>`,
+  // or `task list`.
   if (positionals.length > 0) {
-    if (parsed.command !== "loops") {
+    if (parsed.command !== "loops" && parsed.command !== "task") {
       throw new Error(`Unexpected argument: ${positionals[0]}`);
     }
     for (const positional of positionals) {
@@ -90,7 +91,7 @@ function parseArgv(argv: string[]): ParsedCli {
         parsed.input.op = positional;
         continue;
       }
-      if (parsed.input.name === undefined) {
+      if (parsed.command === "loops" && parsed.input.name === undefined) {
         parsed.input.name = positional;
         continue;
       }
@@ -98,6 +99,43 @@ function parseArgv(argv: string[]): ParsedCli {
     }
   }
   return parsed;
+}
+
+/** Follow optional/default wrappers to decide whether a CLI flag maps to an array field. */
+function isArraySchema(field: z.ZodTypeAny): boolean {
+  if (field instanceof z.ZodArray) {
+    return true;
+  }
+  if (field instanceof z.ZodOptional || field instanceof z.ZodNullable) {
+    return isArraySchema(field.unwrap());
+  }
+  if (field instanceof z.ZodDefault) {
+    return isArraySchema(field.removeDefault());
+  }
+  return false;
+}
+
+/**
+ * CLI flags arrive as strings. Array flags use comma-separated values, so
+ * `--owned-paths a,b` becomes `["a", "b"]` and `--owned-paths ""` becomes `[]`.
+ * MCP clients pass real arrays and never reach this path.
+ */
+function coerceCliValues(
+  action: RegistryAction,
+  input: Record<string, unknown>
+): Record<string, unknown> {
+  const shape = (action.inputSchema as z.ZodObject<z.ZodRawShape>).shape ?? {};
+  const output: Record<string, unknown> = { ...input };
+  for (const [key, field] of Object.entries(shape)) {
+    const value = output[key];
+    if (typeof value === "string" && isArraySchema(field)) {
+      output[key] = value
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+    }
+  }
+  return output;
 }
 
 function schemaKeys(action: RegistryAction): string[] {
@@ -120,17 +158,29 @@ function usage(): string {
   return lines.join("\n");
 }
 
+const SUBCOMMAND_USAGE: Record<string, string[]> = {
+  loops: [
+    "loopsync loops — List or run LOOPS.md label-triggered loops.",
+    "",
+    "Usage: loopsync loops list",
+    "       loopsync loops run <name> [--dry-run]",
+  ],
+  task: [
+    "loopsync task — List, add, edit, retry, or budget a run's tasks.json.",
+    "",
+    "Usage: loopsync task list --run-id <id>",
+    "       loopsync task add --run-id <id> --title <t> [--wave N] [--depends-on T1,T2] [--owned-paths a,b]",
+    "       loopsync task set --run-id <id> --id T1 [--title <t>] [--wave N] [--depends-on T1,T2] [--owned-paths a,b]",
+    "       loopsync task retry --run-id <id> --id T1",
+    "       loopsync task budget --run-id <id> [--max-run-usd N] [--max-turns-per-task N] [--max-task-wall-clock-sec N] [--max-run-wall-clock-sec N]",
+  ],
+};
+
 function commandUsage(action: RegistryAction): string {
   const keys = schemaKeys(action);
-  const heading =
-    action.name === "loops"
-      ? [
-          "loopsync loops — List or run LOOPS.md label-triggered loops.",
-          "",
-          "Usage: loopsync loops list",
-          "       loopsync loops run <name> [--dry-run]",
-        ]
-      : [`loopsync ${action.name} — ${action.description}`];
+  const heading = SUBCOMMAND_USAGE[action.name] ?? [
+    `loopsync ${action.name} — ${action.description}`,
+  ];
   return [
     ...heading,
     "",
@@ -225,7 +275,9 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const validated = action.inputSchema.safeParse(resolveAliases(action, parsed.input));
+  const validated = action.inputSchema.safeParse(
+    coerceCliValues(action, resolveAliases(action, parsed.input))
+  );
   if (!validated.success) {
     console.error(`Invalid arguments for ${action.name}:`);
     for (const issue of validated.error.issues) {

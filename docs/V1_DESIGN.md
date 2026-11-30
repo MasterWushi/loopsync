@@ -135,3 +135,22 @@ after `git worktree add`:
 `wave` warns when a worker's changed paths include a file from `guards.lockfiles`: the shared
 linked dependency directory may be stale. `--dry-run` paths only plan; they create no worktree and
 run no setup.
+
+## 9. Task editing (`task` action)
+
+`loopsync task <op> --run-id <id>` edits `.loopsync/runs/<id>/tasks.json`. Every op validates the
+whole file with `tasksJsonSchema`, rejects unknown `dependsOn` ids, self-dependencies, and
+dependency cycles, writes atomically, and re-renders `EXECUTION.md`.
+
+- `task list --run-id <id>` — print every task and the run budget.
+- `task add --run-id <id> --title <t> [--wave N] [--depends-on T1,T2] [--owned-paths a,b]` —
+  append a task. The id is `T<n>`, where `n` is the highest numeric task suffix plus one.
+- `task set --run-id <id> --id T1 [--title] [--wave] [--depends-on] [--owned-paths]` — change
+  fields in place. An unknown id fails.
+- `task retry --run-id <id> --id T1` — set a `failed` or `blocked` task back to `pending`.
+  Keeps `attempts` and `failureHashes`; clears `commitSha`. Refuses `completed`, `skipped`,
+  `pending`, and `in_progress`.
+- `task budget --run-id <id> [--max-run-usd] [--max-turns-per-task]
+  [--max-task-wall-clock-sec] [--max-run-wall-clock-sec]` — change the run budget.
+- CLI list flags split on commas: `--owned-paths a,b` and `--owned-paths ""` (clears). MCP
+  clients pass arrays directly.
