@@ -1,7 +1,12 @@
-import { access, readFile } from "node:fs/promises";
+import { access, lstat, readFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { INIT_COMMIT_MESSAGE, initAction } from "../src/actions/init.js";
+import {
+  INIT_COMMIT_MESSAGE,
+  LOOPSYNC_BLOCK_START,
+  LOOPSYNC_MANAGED_BLOCK,
+  initAction,
+} from "../src/actions/init.js";
 import { loopsyncConfigSchema } from "../src/adapters/detector.js";
 import { BUNDLED_SKILL_NAMES } from "../src/harnesses/skills.js";
 import {
@@ -87,12 +92,14 @@ describe("init action", () => {
     expect(agents).toContain("`npm run test`");
     expect(agents).toContain("`INVARIANTS.md`");
     expect(agents).toContain("npm ci");
-    expect(agents.split("\n").length).toBeLessThanOrEqual(100);
+    expect(agents).toContain(LOOPSYNC_MANAGED_BLOCK);
+    expect(agents.split("\n").length).toBeLessThanOrEqual(110);
 
     const claude = await readFile(join(dir, "CLAUDE.md"), "utf8");
     expect(claude).toContain("Read `AGENTS.md` first");
     expect(claude).toContain("`INVARIANTS.md`");
-    expect(claude.trimEnd().split("\n").length).toBeLessThanOrEqual(5);
+    expect(claude).toContain(LOOPSYNC_MANAGED_BLOCK);
+    expect(claude.trimEnd().split("\n").length).toBeLessThanOrEqual(12);
 
     const config = loopsyncConfigSchema.parse(
       JSON.parse(await readFile(join(dir, "loopsync.json"), "utf8"))
@@ -173,14 +180,88 @@ describe("init action", () => {
 
   it("skips existing files without force", async () => {
     await writeFixture(dir, "package.json", PACKAGE_JSON);
-    await writeFixture(dir, "AGENTS.md", "# keep me\n");
+    await writeFixture(dir, "loopsync.json", '{"keep": true}\n');
+
+    const result = await initAction.handler({}, { repoRoot: dir });
+
+    expect(result.files[0]).toEqual({ path: "AGENTS.md", status: "created" });
+    expect(result.files[1]).toEqual({ path: "CLAUDE.md", status: "created" });
+    expect(result.files[2]).toEqual({ path: "loopsync.json", status: "skipped" });
+    expect(await readFile(join(dir, "loopsync.json"), "utf8")).toBe('{"keep": true}\n');
+  });
+
+  it("adds the managed block to existing AGENTS.md and CLAUDE.md and stays idempotent", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+    await writeFixture(dir, "AGENTS.md", "# Agents\n\nKeep this line.\n");
+    await writeFixture(dir, "CLAUDE.md", "# Claude\n\nKeep that line.\n");
+
+    const result = await initAction.handler({}, { repoRoot: dir });
+
+    expect(result.files.slice(0, 2)).toEqual([
+      { path: "AGENTS.md", status: "overwritten" },
+      { path: "CLAUDE.md", status: "overwritten" },
+    ]);
+    const agents = await readFile(join(dir, "AGENTS.md"), "utf8");
+    expect(agents).toBe(`# Agents\n\nKeep this line.\n\n${LOOPSYNC_MANAGED_BLOCK}\n`);
+    const claude = await readFile(join(dir, "CLAUDE.md"), "utf8");
+    expect(claude).toBe(`# Claude\n\nKeep that line.\n\n${LOOPSYNC_MANAGED_BLOCK}\n`);
+
+    const again = await initAction.handler({}, { repoRoot: dir });
+
+    expect(again.files.slice(0, 2)).toEqual([
+      { path: "AGENTS.md", status: "skipped" },
+      { path: "CLAUDE.md", status: "skipped" },
+    ]);
+    expect(await readFile(join(dir, "AGENTS.md"), "utf8")).toBe(agents);
+    expect(await readFile(join(dir, "CLAUDE.md"), "utf8")).toBe(claude);
+  });
+
+  it("replaces a changed managed block in place and keeps surrounding text", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+    await writeFixture(
+      dir,
+      "AGENTS.md",
+      `# Agents\n\n${LOOPSYNC_BLOCK_START}\nOLD RULE\n<!-- loopsync:end -->\n\nTail text.\n`
+    );
+
+    const result = await initAction.handler({}, { repoRoot: dir });
+
+    expect(result.files[0]).toEqual({ path: "AGENTS.md", status: "overwritten" });
+    const agents = await readFile(join(dir, "AGENTS.md"), "utf8");
+    expect(agents).toBe(`# Agents\n\n${LOOPSYNC_MANAGED_BLOCK}\n\nTail text.\n`);
+    expect(agents).not.toContain("OLD RULE");
+    expect(agents.split(LOOPSYNC_BLOCK_START)).toHaveLength(2);
+  });
+
+  it("warns and leaves a file with only one marker unchanged", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+    const partial = `# Agents\n\n${LOOPSYNC_BLOCK_START}\n`;
+    await writeFixture(dir, "AGENTS.md", partial);
 
     const result = await initAction.handler({}, { repoRoot: dir });
 
     expect(result.files[0]).toEqual({ path: "AGENTS.md", status: "skipped" });
-    expect(result.files[1]).toEqual({ path: "CLAUDE.md", status: "created" });
-    expect(result.files[2]).toEqual({ path: "loopsync.json", status: "created" });
-    expect(await readFile(join(dir, "AGENTS.md"), "utf8")).toBe("# keep me\n");
+    expect(
+      result.warnings.some(
+        (warning) => warning.includes("AGENTS.md") && warning.includes("one loopsync marker")
+      )
+    ).toBe(true);
+    expect(await readFile(join(dir, "AGENTS.md"), "utf8")).toBe(partial);
+  });
+
+  it("reports managed-block changes on a dry run without writing", async () => {
+    await writeFixture(dir, "package.json", PACKAGE_JSON);
+    await writeFixture(dir, "AGENTS.md", "# Agents\n");
+    await writeFixture(dir, "CLAUDE.md", "# Claude\n");
+
+    const result = await initAction.handler({ dryRun: true }, { repoRoot: dir });
+
+    expect(result.files.slice(0, 2)).toEqual([
+      { path: "AGENTS.md", status: "overwritten" },
+      { path: "CLAUDE.md", status: "overwritten" },
+    ]);
+    expect(await readFile(join(dir, "AGENTS.md"), "utf8")).toBe("# Agents\n");
+    expect(await readFile(join(dir, "CLAUDE.md"), "utf8")).toBe("# Claude\n");
   });
 
   it("overwrites existing files with force", async () => {
@@ -192,6 +273,7 @@ describe("init action", () => {
     expect(result.files[0]).toEqual({ path: "AGENTS.md", status: "overwritten" });
     const agents = await readFile(join(dir, "AGENTS.md"), "utf8");
     expect(agents).toContain("# AGENTS.md");
+    expect(agents).toContain(LOOPSYNC_MANAGED_BLOCK);
     expect(agents).not.toContain("keep me");
   });
 
@@ -301,21 +383,23 @@ describe("init action", () => {
       expect(result.commit?.committed).toBe(true);
       expect(result.commit?.sha).toBe((await git(dir, ["rev-parse", "HEAD"])).trim());
       expect(await git(dir, ["log", "-1", "--format=%s"])).toBe(`${INIT_COMMIT_MESSAGE}\n`);
-      expect(result.files.find((f) => f.path === "CLAUDE.md")?.status).toBe("skipped");
+      expect(result.files.find((f) => f.path === "CLAUDE.md")?.status).toBe("overwritten");
 
       const paths = await committedPaths();
       expect(paths).toContain("AGENTS.md");
+      expect(paths).toContain("CLAUDE.md");
       expect(paths).toContain("loopsync.json");
       expect(paths).toContain(".mcp.json");
       for (const name of BUNDLED_SKILL_NAMES) {
         expect(paths).toContain(`.agents/skills/${name}/SKILL.md`);
         expect(paths.some((p) => p.startsWith(`.claude/skills/${name}`))).toBe(true);
       }
-      for (const forbidden of ["CLAUDE.md", "src/app.js", "staged.txt", "notes.txt"]) {
+      for (const forbidden of ["src/app.js", "staged.txt", "notes.txt"]) {
         expect(paths).not.toContain(forbidden);
       }
 
-      expect(await readFile(join(dir, "CLAUDE.md"), "utf8")).toBe("# user claude\n");
+      const claude = await readFile(join(dir, "CLAUDE.md"), "utf8");
+      expect(claude).toBe(`# user claude\n\n${LOOPSYNC_MANAGED_BLOCK}\n`);
       const status = await git(dir, ["status", "--porcelain"]);
       expect(status).toContain(" M src/app.js");
       expect(status).toContain("A  staged.txt");
@@ -333,6 +417,26 @@ describe("init action", () => {
       expect(again.commit).toEqual({ committed: false, sha: null, paths: [] });
       expect((await git(dir, ["rev-parse", "HEAD"])).trim()).toBe(head);
       expect(await git(dir, ["status", "--porcelain"])).toBe("");
+    });
+
+    it("keeps an AGENTS.md symlink and commits its target once", async () => {
+      await seedRepo();
+      await symlink("CLAUDE.md", join(dir, "AGENTS.md"));
+      await git(dir, ["add", "AGENTS.md"]);
+      await gitCommit(dir, "link agents to claude");
+
+      const result = await initAction.handler({ commit: true }, { repoRoot: dir });
+
+      expect((await lstat(join(dir, "AGENTS.md"))).isSymbolicLink()).toBe(true);
+      const claude = await readFile(join(dir, "CLAUDE.md"), "utf8");
+      expect(claude).toBe(`# user claude\n\n${LOOPSYNC_MANAGED_BLOCK}\n`);
+      expect(claude.split(LOOPSYNC_BLOCK_START)).toHaveLength(2);
+      expect(result.files.filter((file) => file.path === "AGENTS.md")).toEqual([]);
+      expect(result.files.filter((file) => file.path === "CLAUDE.md")).toEqual([
+        { path: "CLAUDE.md", status: "overwritten" },
+      ]);
+      expect(result.commit?.paths).toContain("CLAUDE.md");
+      expect(result.commit?.paths).not.toContain("AGENTS.md");
     });
 
     it("--ready runs init, scoped commit, probe and verify", async () => {

@@ -1,6 +1,6 @@
 ---
 name: loopsync-run
-description: Default entry point for building in this repo. Use when the user asks to add, build, fix, change, implement, or refactor something; gives a list of features or bugs; or names a GitHub issue to build. Picks a quick-fix, backlog, or issue path, asks the right questions, then drives loopsync (start, plan, wave, verify, review) to a verified branch in the background.
+description: Default entry point for building in this repo. Use when the user asks to add, build, fix, change, implement, or refactor something, including one-line fixes; gives a list of features or bugs; or names a GitHub issue to build. Picks a quick-fix, backlog, or issue path, asks the right questions, then drives loopsync (start, plan, wave, verify, review) to a verified branch in the background.
 ---
 
 # loopsync-run

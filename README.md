@@ -33,6 +33,16 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 them into `.claude/skills/` as relative symlinks (or copies the skill tree when symlinks are
 unavailable). Commit them so worktree workers can load them.
 
+`init` writes a managed loopsync block into `AGENTS.md` and `CLAUDE.md`, delimited by
+`<!-- loopsync:start -->` and `<!-- loopsync:end -->`. The block tells the agent to route every
+code request, including one-line fixes, through the `loopsync-run` skill and never to edit the
+main checkout directly. An existing file keeps all text outside the markers: `init` appends the
+block when it is missing and replaces only the block when it differs. A re-run leaves an
+identical block alone. When the two paths resolve to the same file (for example `AGENTS.md` is a
+symlink to `CLAUDE.md`), `init` edits it once and reports that file's path so `--commit` stages
+it. A file with only one marker gets a warning and stays unchanged. `--force` regenerates both
+files from the templates, which include the block.
+
 `init` also registers loopsync's MCP server in `.mcp.json` as
 `mcpServers.loopsync = { "command": "loopsync-mcp", "args": [] }`. It merges into an existing
 file and keeps every other server and key. An existing `loopsync` entry is left unchanged
@@ -68,8 +78,8 @@ detected ecosystem and checks, and the verify result.
 
 - `--commit` stages and commits only the paths `init` created or overwrote, with the message
   `chore: initialize loopsync substrate`. It never runs `git add -A`. It uses
-  `git commit --only -- <paths>`, so unrelated dirty or pre-staged files and an existing
-  `CLAUDE.md` stay untouched. It stages these paths with `git add -f`, so a broad ignore
+  `git commit --only -- <paths>`, so unrelated dirty or pre-staged files stay untouched.
+  It stages these paths with `git add -f`, so a broad ignore
   rule such as `.claude/` does not block the commit; each ignored path is reported as a
   warning. An ignored `.mcp.json` is the exception: init updates it locally but does not
   commit it. When nothing changed, it skips the commit and reports `committed: false`.
