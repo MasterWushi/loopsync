@@ -35,7 +35,14 @@ export const startInputSchema = z
     criteria: z.array(z.string().min(1)).optional(),
     base: z.string().min(1).optional(),
     runId: z.string().min(1).optional(),
-    pr: z.coerce.number().int().positive().optional(),
+    pr: z.coerce
+      .number()
+      .int()
+      .positive()
+      .describe(
+        "Optional extra guard: abort when this PR is a fork PR. Still needs issue or prompt."
+      )
+      .optional(),
   })
   .strict();
 

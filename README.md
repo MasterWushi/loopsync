@@ -71,6 +71,9 @@ the first line of the prompt (at most
 example `--criteria '["first","second"]'`; MCP clients pass a real array. Without `--criteria`,
 issue runs use the issue checklist and prompt runs use one default criterion.
 
+`--pr <N>` is an optional extra guard: `start` aborts (exit code 40) when PR N is a fork PR.
+It does not replace `--issue` or `--prompt`; start still requires one of them.
+
 Prompt and issue runs use the same base rule. `start` branches from the local `<base>` branch when
 it exists and `origin/<base>` is an ancestor of it (or `origin/<base>` does not exist), so
 unpushed local commits are part of the run. When local `<base>` is ahead of `origin/<base>`, start
