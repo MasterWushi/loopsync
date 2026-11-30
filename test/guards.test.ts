@@ -2,12 +2,50 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   checkDiffGuard,
   evaluateFailureHash,
+  findProtectedOwnedPaths,
+  globStaticPrefix,
   globToRegExp,
   matchesGlob,
   redactSecrets,
   redactSecretsCounted,
 } from "../src/guards/circuit-breaker.js";
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
+
+describe("findProtectedOwnedPaths", () => {
+  const protectedPaths = [
+    ".github/workflows/**",
+    "infra/terraform/**",
+    "**/migrations/**",
+    "loopsync.json",
+    "INVARIANTS.md",
+  ];
+
+  it("takes the literal prefix before the first wildcard", () => {
+    expect(globStaticPrefix(".github/workflows/**")).toBe(".github/workflows/");
+    expect(globStaticPrefix("**/migrations/**")).toBe("");
+    expect(globStaticPrefix("loopsync.json")).toBe("loopsync.json");
+  });
+
+  it("flags exact matches and globs that cover a protected prefix", () => {
+    const owned = [
+      ".github/workflows/ci.yml",
+      ".github/**",
+      "**",
+      "*.json",
+      "src/**",
+      "test/**",
+      "docs/*.md",
+      ".github/ISSUE_TEMPLATE.md",
+    ];
+    const found = findProtectedOwnedPaths([{ id: "T1", ownedPaths: owned }], protectedPaths);
+    expect(found).toEqual([
+      { taskId: "T1", ownedPath: ".github/workflows/ci.yml", protectedPattern: ".github/workflows/**" },
+      { taskId: "T1", ownedPath: ".github/**", protectedPattern: ".github/workflows/**" },
+      { taskId: "T1", ownedPath: "**", protectedPattern: ".github/workflows/**" },
+      { taskId: "T1", ownedPath: "*.json", protectedPattern: "loopsync.json" },
+    ]);
+  });
+});
 
 describe("evaluateFailureHash", () => {
   it("aborts after three identical hashes", () => {

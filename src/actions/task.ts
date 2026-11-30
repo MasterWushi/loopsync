@@ -10,6 +10,8 @@ import {
   type Task,
   type TasksJson,
 } from "../state/store.js";
+import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
+import { assertNoProtectedOwnedPaths } from "../guards/circuit-breaker.js";
 
 export const taskInputSchema = z
   .object({
@@ -17,6 +19,8 @@ export const taskInputSchema = z
     runId: z.string().min(1),
     id: z.string().min(1).optional(),
     title: z.string().min(1).optional(),
+    description: z.string().optional(),
+    subject: z.string().optional(),
     wave: z.coerce.number().int().nonnegative().optional(),
     dependsOn: z.array(z.string()).optional(),
     ownedPaths: z.array(z.string()).optional(),
@@ -59,7 +63,14 @@ export interface TaskBudgetResult {
 
 export type TaskResult = TaskListResult | TaskMutationResult | TaskBudgetResult;
 
-const SET_FIELDS = ["title", "wave", "dependsOn", "ownedPaths"] as const;
+const SET_FIELDS = [
+  "title",
+  "description",
+  "subject",
+  "wave",
+  "dependsOn",
+  "ownedPaths",
+] as const;
 const BUDGET_FIELDS = [
   "maxRunUsd",
   "maxTurnsPerTask",
@@ -152,6 +163,12 @@ function findTask(data: TasksJson, id: string): { task: Task; index: number } {
   return { task, index };
 }
 
+/** Reject tasks whose ownedPaths hit `guards.protectedPaths`; the wave guard would reject them. */
+async function assertNoProtectedTasks(repoRoot: string, tasks: Task[]): Promise<void> {
+  const config = (await loadLoopsyncConfig(repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
+  assertNoProtectedOwnedPaths(tasks, config.guards.protectedPaths);
+}
+
 /** Validate the whole file, then write it atomically and re-render `EXECUTION.md`. */
 async function persist(
   repoRoot: string,
@@ -160,6 +177,7 @@ async function persist(
 ): Promise<{ parsed: TasksJson; tasksPath: string; executionPath: string }> {
   const parsed = tasksJsonSchema.parse(data);
   assertValidDependencies(parsed.tasks);
+  await assertNoProtectedTasks(repoRoot, parsed.tasks);
   const tasksPath = await writeTasks(repoRoot, runId, parsed);
   const executionPath = await writeExecutionMd(repoRoot, runId, parsed);
   return { parsed, tasksPath, executionPath };
@@ -174,6 +192,7 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
     // EXECUTION.md matches it. `writeExecutionMd` never writes tasks.json itself.
     const parsed = tasksJsonSchema.parse(data);
     assertValidDependencies(parsed.tasks);
+    await assertNoProtectedTasks(repoRoot, parsed.tasks);
     const executionPath = await writeExecutionMd(repoRoot, input.runId, parsed);
     return {
       op: "list",
@@ -220,6 +239,8 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
     const task = taskSchema.parse({
       id,
       title: input.title,
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.subject !== undefined ? { subject: input.subject } : {}),
       wave: input.wave ?? 0,
       dependsOn: input.dependsOn ?? [],
       ownedPaths: input.ownedPaths ?? [],
@@ -229,13 +250,16 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
     const id = requireId(input, "set");
     if (SET_FIELDS.every((field) => input[field] === undefined)) {
       throw new Error(
-        "task set requires at least one of --title, --wave, --depends-on, --owned-paths"
+        "task set requires at least one of --title, --description, --subject, --wave, " +
+          "--depends-on, --owned-paths"
       );
     }
     const { task } = findTask(data, id);
     updatedTask = {
       ...task,
       ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.subject !== undefined ? { subject: input.subject } : {}),
       ...(input.wave !== undefined ? { wave: input.wave } : {}),
       ...(input.dependsOn !== undefined ? { dependsOn: input.dependsOn } : {}),
       ...(input.ownedPaths !== undefined ? { ownedPaths: input.ownedPaths } : {}),

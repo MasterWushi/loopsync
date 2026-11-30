@@ -17,6 +17,7 @@ import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/wor
 import {
   evaluateFailureHash,
   matchesGlob,
+  assertNoProtectedOwnedPaths,
   redactSecrets,
   redactSecretsCounted,
 } from "../guards/circuit-breaker.js";
@@ -393,6 +394,9 @@ async function buildWorkerPrompt(options: {
     [
       `ID: ${options.task.id}`,
       `Title: ${options.task.title}`,
+      ...(options.task.description?.trim()
+        ? [`Description:\n${options.task.description.trim()}`]
+        : []),
       `Depends on: ${options.task.dependsOn.join(", ") || "none"}`,
       `Owned paths: ${options.task.ownedPaths.join(", ") || "unrestricted"}`,
     ].join("\n")
@@ -962,6 +966,12 @@ export async function executeWave(
     (await loadLoopsyncConfig(repoRoot)) ??
     (await loadLoopsyncConfig(candidatePath)) ??
     DEFAULT_LOOPSYNC_CONFIG;
+  // Plan-time check: fail before any worker starts instead of losing its work to the
+  // protected-path guard after the attempt.
+  assertNoProtectedOwnedPaths(
+    tasksJson.tasks.filter((task) => task.status !== "completed" && task.status !== "skipped"),
+    config.guards.protectedPaths
+  );
   const effectiveDeps = {
     staggerMs: deps.staggerMs ?? config.wave.fanoutStaggerMs,
     delay: deps.delay,

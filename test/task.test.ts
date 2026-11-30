@@ -345,4 +345,86 @@ describe("task action", () => {
     expect(parsed.task.ownedPaths).toEqual([]);
     expect((await readTasks(dir, "run-1")).tasks[0]?.dependsOn).toEqual(["T2", "T3"]);
   });
+
+  it("accepts description and subject on add and set", async () => {
+    await seed(dir, []);
+    const added = await taskAction.handler(
+      {
+        op: "add",
+        runId: "run-1",
+        title: "Short title",
+        description: "Longer worker instructions.",
+        subject: "feat: add thing",
+      },
+      { repoRoot: dir }
+    );
+    if (added.op !== "add") throw new Error("expected add result");
+    expect(added.task.description).toBe("Longer worker instructions.");
+    expect(added.task.subject).toBe("feat: add thing");
+
+    const set = await taskAction.handler(
+      { op: "set", runId: "run-1", id: "T1", description: "New details." },
+      { repoRoot: dir }
+    );
+    if (set.op !== "set") throw new Error("expected set result");
+    expect(set.task.description).toBe("New details.");
+    expect(set.task.subject).toBe("feat: add thing");
+    const stored = (await readTasks(dir, "run-1")).tasks[0];
+    expect(stored?.description).toBe("New details.");
+    expect(await readFile(executionPath(dir, "run-1"), "utf8")).toContain("Short title");
+  });
+
+  it.each([
+    [".github/workflows/ci.yml", ".github/workflows/**"],
+    ["INVARIANTS.md", "INVARIANTS.md"],
+    [".github/**", ".github/workflows/**"],
+    ["**", ".github/workflows/**"],
+    ["db/migrations/001.sql", "**/migrations/**"],
+  ])("rejects add with protected ownedPath %s without writing tasks.json", async (owned, pattern) => {
+    await seed(dir, [makeTask({ id: "T1", title: "Existing" })]);
+    const before = await readFile(tasksPath(dir, "run-1"), "utf8");
+    const error = await taskAction
+      .handler(
+        { op: "add", runId: "run-1", title: "Bad", ownedPaths: ["src/**", owned] },
+        { repoRoot: dir }
+      )
+      .then(
+        () => null,
+        (caught: unknown) => caught as Error
+      );
+    expect(error?.message).toContain("Task T2");
+    expect(error?.message).toContain(JSON.stringify(owned));
+    expect(error?.message).toContain(JSON.stringify(pattern));
+    expect(error?.message).toContain("Fix:");
+    expect(await readFile(tasksPath(dir, "run-1"), "utf8")).toBe(before);
+  });
+
+  it("rejects set with a protected ownedPath and keeps tasks.json", async () => {
+    await seed(dir, [makeTask({ id: "T1", title: "Existing", ownedPaths: ["src/**"] })]);
+    const before = await readFile(tasksPath(dir, "run-1"), "utf8");
+    await expect(
+      taskAction.handler(
+        { op: "set", runId: "run-1", id: "T1", ownedPaths: ["loopsync.json"] },
+        { repoRoot: dir }
+      )
+    ).rejects.toThrow(/Task T1 ownedPaths entry "loopsync.json" matches protected pattern "loopsync.json"/);
+    expect(await readFile(tasksPath(dir, "run-1"), "utf8")).toBe(before);
+  });
+
+  it("rejects list of a hand-written tasks.json with a protected ownedPath", async () => {
+    await seed(dir, [makeTask({ id: "T1", title: "Hand", ownedPaths: [".github/**"] })]);
+    await expect(
+      taskAction.handler({ op: "list", runId: "run-1" }, { repoRoot: dir })
+    ).rejects.toThrow(/Task T1 .*"\.github\/\*\*".*"\.github\/workflows\/\*\*"/);
+  });
+
+  it("accepts src/** and test/** with the default protected paths", async () => {
+    await seed(dir, []);
+    const added = await taskAction.handler(
+      { op: "add", runId: "run-1", title: "Ok", ownedPaths: ["src/**", "test/**", "docs/*.md"] },
+      { repoRoot: dir }
+    );
+    if (added.op !== "add") throw new Error("expected add result");
+    expect(added.task.ownedPaths).toEqual(["src/**", "test/**", "docs/*.md"]);
+  });
 });

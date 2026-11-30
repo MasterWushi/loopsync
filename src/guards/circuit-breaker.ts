@@ -79,6 +79,66 @@ export function matchesGlob(relativePath: string, globs: readonly string[]): boo
   return globs.some((glob) => globToRegExp(glob).test(normalized));
 }
 
+/** The literal part of a glob before its first `*` or `?` (for example `.github/workflows/`). */
+export function globStaticPrefix(glob: string): string {
+  const normalized = glob.replace(/\\/g, "/").replace(/^\.\//, "");
+  const wildcard = normalized.search(/[*?]/);
+  return wildcard < 0 ? normalized : normalized.slice(0, wildcard);
+}
+
+export interface ProtectedOwnedPath {
+  taskId: string;
+  ownedPath: string;
+  protectedPattern: string;
+}
+
+/**
+ * Find ownedPaths entries that a worker could never change because the protected-path guard
+ * rejects them: an entry that matches a protected glob, or a glob entry (for example
+ * `.github/**` or `**`) that covers a protected pattern's static prefix.
+ */
+export function findProtectedOwnedPaths(
+  tasks: readonly { id: string; ownedPaths: readonly string[] }[],
+  protectedPaths: readonly string[]
+): ProtectedOwnedPath[] {
+  const found: ProtectedOwnedPath[] = [];
+  for (const task of tasks) {
+    for (const ownedPath of task.ownedPaths) {
+      for (const protectedPattern of protectedPaths) {
+        if (
+          matchesGlob(ownedPath, [protectedPattern]) ||
+          matchesGlob(globStaticPrefix(protectedPattern), [ownedPath])
+        ) {
+          found.push({ taskId: task.id, ownedPath, protectedPattern });
+          break;
+        }
+      }
+    }
+  }
+  return found;
+}
+
+/** Throw when any task owns a protected path; never drop the path silently. */
+export function assertNoProtectedOwnedPaths(
+  tasks: readonly { id: string; ownedPaths: readonly string[] }[],
+  protectedPaths: readonly string[]
+): void {
+  const found = findProtectedOwnedPaths(tasks, protectedPaths);
+  if (found.length === 0) {
+    return;
+  }
+  const lines = found.map(
+    (entry) =>
+      `Task ${entry.taskId} ownedPaths entry ${JSON.stringify(entry.ownedPath)} matches ` +
+      `protected pattern ${JSON.stringify(entry.protectedPattern)}.`
+  );
+  throw new Error(
+    `${lines.join("\n")}\nThe protected-path guard rejects any worker change to these paths. ` +
+      "Fix: remove the entry or narrow it (for example `src/**`) with `task set --owned-paths`, " +
+      "or change the protected file outside loopsync."
+  );
+}
+
 export interface DiffGuardOptions {
   baseSha: string;
   headRef?: string;

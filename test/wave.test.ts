@@ -537,6 +537,36 @@ describe("wave action", () => {
     expect(prompt).not.toContain("MCP tool");
   });
 
+  it("--dry-run puts the task description under the title in the worker prompt", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "First", description: "Edit src/a.ts and add a test." }],
+    });
+    const input = waveInputSchema.parse({ runId: RUN_ID, harness: "pi", dryRun: true });
+    const result = await waveAction.handler(input, { repoRoot: fixture.repo });
+
+    const prompt = result.plan[0]?.argv.args.at(-1) ?? "";
+    expect(prompt).toContain("Title: First\nDescription:\nEdit src/a.ts and add a test.\n");
+  });
+
+  it("rejects a protected ownedPath before any worker starts", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "First", ownedPaths: ["src/**", ".github/**"] }],
+    });
+    const head = (await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim();
+    const error = await runWave(fixture.repo, NO_WAIT).then(
+      () => null,
+      (caught: unknown) => caught as Error
+    );
+    expect(error?.message).toContain('Task T1 ownedPaths entry ".github/**"');
+    expect(error?.message).toContain('".github/workflows/**"');
+    expect(error?.message).toContain("Fix:");
+    expect(await fileExists(join(fixture.repo, ".loopsync", "worktrees", `${RUN_ID}-T1`))).toBe(
+      false
+    );
+    expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.status).toBe("pending");
+    expect((await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim()).toBe(head);
+  });
+
   it("--dry-run redacts secrets in argv and hides harness env values", async () => {
     const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
     const secret = "sk-ant-abcdefghijklmnopqrst";
