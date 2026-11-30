@@ -25,6 +25,7 @@ describe("actions", () => {
     expect(actions.map((action) => action.name)).toEqual([
       "probe",
       "start",
+      "wave",
       "verify",
       "drift",
       "pr",

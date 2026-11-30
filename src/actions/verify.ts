@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { defineAction } from "./define-action.js";
+import { defineAction, type ActionContext } from "./define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
 import { checkDrift, currentHeadSha, gitOutput, refExists } from "../git/drift.js";
 import { assertInsideWorktree } from "../git/worktree.js";
@@ -40,152 +40,160 @@ export interface VerifyResult {
 
 const AD_HOC_RUN_ID = "adhoc";
 
+export type VerifyInput = z.infer<typeof verifyInputSchema>;
+
+/**
+ * Core verification routine, shared by the `verify` action and the `wave` action.
+ * Writes a receipt, updates run state when a run id is present, and refreshes EXECUTION.md.
+ */
+export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise<VerifyResult> {
+  const runId = input.runId ?? ctx.runId;
+  const effectiveRunId = runId ?? AD_HOC_RUN_ID;
+  const repoRoot = ctx.repoRoot;
+
+  let cwd = ctx.cwd ?? repoRoot;
+  let state: RunState | null = null;
+  if (runId) {
+    try {
+      state = await readRunState(repoRoot, runId);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error(
+          `Run ${runId} not found under ${runDirectory(repoRoot, runId)} (state.json missing).`
+        );
+      }
+      throw error;
+    }
+    if (!state.worktreePath) {
+      throw new Error(`Run ${runId} has no worktreePath in state.json`);
+    }
+    cwd = state.worktreePath;
+    await assertInsideWorktree(cwd, state.worktreePath);
+  }
+
+  const config =
+    (await loadLoopsyncConfig(cwd)) ??
+    (cwd !== repoRoot ? await loadLoopsyncConfig(repoRoot) : null) ??
+    DEFAULT_LOOPSYNC_CONFIG;
+  const detected = await detectProject(cwd);
+  const sha = await currentHeadSha(cwd);
+  const baseBranch = input.baseBranch ?? state?.baseBranch ?? config.project.defaultBranch;
+  const localBaseRef = baseBranch.startsWith("origin/")
+    ? baseBranch.slice("origin/".length)
+    : baseBranch;
+  const driftCandidates = input.driftRef
+    ? [input.driftRef]
+    : [`origin/${localBaseRef}`, localBaseRef];
+  let targetRef = driftCandidates[0];
+  let driftRefFound = false;
+  for (const candidate of driftCandidates) {
+    if (await refExists(cwd, candidate)) {
+      targetRef = candidate;
+      driftRefFound = true;
+      break;
+    }
+  }
+
+  let baseSha = input.baseSha ?? state?.baseSha ?? "";
+  if (!baseSha) {
+    for (const candidate of [`origin/${localBaseRef}`, localBaseRef]) {
+      if (await refExists(cwd, candidate)) {
+        baseSha = (await gitOutput(cwd, ["rev-parse", candidate])).trim();
+        break;
+      }
+    }
+  }
+
+  let drift: VerificationReceipt["drift"];
+  if (input.skipDrift) {
+    drift = { status: "skipped", targetRef, conflictedFiles: [], reason: "Skipped by request" };
+  } else if (!driftRefFound) {
+    drift = {
+      status: "skipped",
+      targetRef,
+      conflictedFiles: [],
+      reason: `Ref ${targetRef} not found; fetch the base branch or pass --drift-ref`,
+    };
+  } else {
+    const report = await checkDrift(cwd, targetRef);
+    drift = {
+      status: report.status,
+      targetRef,
+      conflictedFiles: report.conflictedFiles,
+      ...(report.treeOid ? { treeOid: report.treeOid } : {}),
+    };
+  }
+
+  let guard: DiffGuardResult | null = null;
+  if (baseSha) {
+    guard = await checkDiffGuard(cwd, {
+      baseSha,
+      protectedPaths: config.guards.protectedPaths,
+      maxDiffFiles: config.guards.maxDiffFiles,
+      maxDiffLines: config.guards.maxDiffLines,
+    });
+  }
+
+  const tier1: VerificationReceipt["tier1"] = [];
+  let requiredOk = true;
+  const logDir = logsDir(repoRoot, effectiveRunId);
+  for (const check of detected.checks) {
+    const result = await runTier1Check(
+      check,
+      cwd,
+      logDir,
+      config.circuitBreakers.toolOutputMaxChars
+    );
+    tier1.push(result);
+    if (check.required && !result.passed) {
+      requiredOk = false;
+    }
+  }
+
+  const passed = requiredOk && drift.status !== "conflicted" && (guard?.ok ?? true);
+  const createdAt = new Date().toISOString();
+
+  if (runId) {
+    // EXECUTION.md is only a projection; refresh it from canonical tasks.json.
+    await writeExecutionMd(repoRoot, runId, await readTasks(repoRoot, runId));
+  }
+
+  const receipt: VerificationReceipt = {
+    sha,
+    runId: effectiveRunId,
+    createdAt,
+    passed,
+    drift,
+    tier1,
+    ...(guard ? { guard } : {}),
+    ...(baseSha ? { baseSha } : {}),
+  };
+  const writtenReceiptPath = await writeReceipt(repoRoot, effectiveRunId, receipt);
+
+  if (state && runId) {
+    await writeRunState(repoRoot, runId, {
+      ...state,
+      status: passed ? "verified" : "failed",
+      updatedAt: createdAt,
+    });
+  }
+
+  return {
+    runId: effectiveRunId,
+    sha,
+    baseSha: baseSha || null,
+    passed,
+    drift,
+    guard,
+    tier1,
+    receiptPath: writtenReceiptPath,
+  };
+}
+
 export const verifyAction = defineAction({
   name: "verify",
   description:
     "Run Tier 1 checks, drift and protected-path guards, then write a receipt bound to HEAD.",
   inputSchema: verifyInputSchema,
-  async handler(input, ctx): Promise<VerifyResult> {
-    const runId = input.runId ?? ctx.runId;
-    const effectiveRunId = runId ?? AD_HOC_RUN_ID;
-    const repoRoot = ctx.repoRoot;
-
-    let cwd = ctx.cwd ?? repoRoot;
-    let state: RunState | null = null;
-    if (runId) {
-      try {
-        state = await readRunState(repoRoot, runId);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          throw new Error(
-            `Run ${runId} not found under ${runDirectory(repoRoot, runId)} (state.json missing).`
-          );
-        }
-        throw error;
-      }
-      if (!state.worktreePath) {
-        throw new Error(`Run ${runId} has no worktreePath in state.json`);
-      }
-      cwd = state.worktreePath;
-      await assertInsideWorktree(cwd, state.worktreePath);
-    }
-
-    const config =
-      (await loadLoopsyncConfig(cwd)) ??
-      (cwd !== repoRoot ? await loadLoopsyncConfig(repoRoot) : null) ??
-      DEFAULT_LOOPSYNC_CONFIG;
-    const detected = await detectProject(cwd);
-    const sha = await currentHeadSha(cwd);
-    const baseBranch = input.baseBranch ?? state?.baseBranch ?? config.project.defaultBranch;
-    const localBaseRef = baseBranch.startsWith("origin/")
-      ? baseBranch.slice("origin/".length)
-      : baseBranch;
-    const driftCandidates = input.driftRef
-      ? [input.driftRef]
-      : [`origin/${localBaseRef}`, localBaseRef];
-    let targetRef = driftCandidates[0];
-    let driftRefFound = false;
-    for (const candidate of driftCandidates) {
-      if (await refExists(cwd, candidate)) {
-        targetRef = candidate;
-        driftRefFound = true;
-        break;
-      }
-    }
-
-    let baseSha = input.baseSha ?? state?.baseSha ?? "";
-    if (!baseSha) {
-      for (const candidate of [`origin/${localBaseRef}`, localBaseRef]) {
-        if (await refExists(cwd, candidate)) {
-          baseSha = (await gitOutput(cwd, ["rev-parse", candidate])).trim();
-          break;
-        }
-      }
-    }
-
-    let drift: VerificationReceipt["drift"];
-    if (input.skipDrift) {
-      drift = { status: "skipped", targetRef, conflictedFiles: [], reason: "Skipped by request" };
-    } else if (!driftRefFound) {
-      drift = {
-        status: "skipped",
-        targetRef,
-        conflictedFiles: [],
-        reason: `Ref ${targetRef} not found; fetch the base branch or pass --drift-ref`,
-      };
-    } else {
-      const report = await checkDrift(cwd, targetRef);
-      drift = {
-        status: report.status,
-        targetRef,
-        conflictedFiles: report.conflictedFiles,
-        ...(report.treeOid ? { treeOid: report.treeOid } : {}),
-      };
-    }
-
-    let guard: DiffGuardResult | null = null;
-    if (baseSha) {
-      guard = await checkDiffGuard(cwd, {
-        baseSha,
-        protectedPaths: config.guards.protectedPaths,
-        maxDiffFiles: config.guards.maxDiffFiles,
-        maxDiffLines: config.guards.maxDiffLines,
-      });
-    }
-
-    const tier1: VerificationReceipt["tier1"] = [];
-    let requiredOk = true;
-    const logDir = logsDir(repoRoot, effectiveRunId);
-    for (const check of detected.checks) {
-      const result = await runTier1Check(
-        check,
-        cwd,
-        logDir,
-        config.circuitBreakers.toolOutputMaxChars
-      );
-      tier1.push(result);
-      if (check.required && !result.passed) {
-        requiredOk = false;
-      }
-    }
-
-    const passed = requiredOk && drift.status !== "conflicted" && (guard?.ok ?? true);
-    const createdAt = new Date().toISOString();
-
-    if (runId) {
-      // EXECUTION.md is only a projection; refresh it from canonical tasks.json.
-      await writeExecutionMd(repoRoot, runId, await readTasks(repoRoot, runId));
-    }
-
-    const receipt: VerificationReceipt = {
-      sha,
-      runId: effectiveRunId,
-      createdAt,
-      passed,
-      drift,
-      tier1,
-      ...(guard ? { guard } : {}),
-      ...(baseSha ? { baseSha } : {}),
-    };
-    const writtenReceiptPath = await writeReceipt(repoRoot, effectiveRunId, receipt);
-
-    if (state && runId) {
-      await writeRunState(repoRoot, runId, {
-        ...state,
-        status: passed ? "verified" : "failed",
-        updatedAt: createdAt,
-      });
-    }
-
-    return {
-      runId: effectiveRunId,
-      sha,
-      baseSha: baseSha || null,
-      passed,
-      drift,
-      guard,
-      tier1,
-      receiptPath: writtenReceiptPath,
-    };
-  },
+  handler: runVerify,
 });

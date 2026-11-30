@@ -1,0 +1,369 @@
+import { access, chmod, readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  executeWave,
+  waveAction,
+  waveInputSchema,
+  type WaveDeps,
+  type WaveInput,
+} from "../src/actions/wave.js";
+import { createWorktree } from "../src/git/worktree.js";
+import type { Tier1Check } from "../src/adapters/detector.js";
+import {
+  logsDir,
+  readRunState,
+  readTasks,
+  runDirectory,
+  tasksJsonSchema,
+  writeRunState,
+  writeTasks,
+  type Task,
+} from "../src/state/store.js";
+import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
+
+const RUN_ID = "run1";
+const NO_WAIT: WaveDeps = { staggerMs: 0, delay: async () => undefined };
+
+interface Fixture {
+  root: string;
+  repo: string;
+  origin: string;
+  worktreePath: string;
+  preWaveSha: string;
+}
+
+interface SetupOptions {
+  tasks?: Array<Partial<Task> & { id: string; title: string }>;
+  tier1?: Tier1Check[];
+}
+
+async function setupRun(root: string, options: SetupOptions = {}): Promise<Fixture> {
+  const origin = join(root, "origin.git");
+  await git(root, ["init", "--bare", origin]);
+
+  const repo = join(root, "repo");
+  await initRepo(repo);
+  await git(repo, ["config", "user.name", "loopsync-test"]);
+  await git(repo, ["config", "user.email", "loopsync@example.test"]);
+  await writeFixture(repo, "AGENTS.md", "# Agents\n\nTest instructions.\n");
+  await writeFixture(repo, "README.md", "base\n");
+  await writeFixture(
+    repo,
+    "loopsync.json",
+    JSON.stringify({
+      verification: {
+        tier1: options.tier1 ?? [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
+      },
+    })
+  );
+  await git(repo, ["add", "-A"]);
+  await gitCommit(repo, "base");
+  await git(repo, ["remote", "add", "origin", origin]);
+  await git(repo, ["push", "-u", "origin", "main"]);
+
+  const worktree = await createWorktree(repo, `loopsync/${RUN_ID}`, "main", RUN_ID);
+  const runDir = runDirectory(repo, RUN_ID);
+  await writeFixture(runDir, "SPEC.md", "# SPEC\n\nPinned contract.\n");
+
+  const tasks = tasksJsonSchema.parse({
+    runId: RUN_ID,
+    specSha256: "0".repeat(64),
+    baseBranch: "main",
+    currentWave: 0,
+    tasks: (options.tasks ?? []).map((task) => ({
+      wave: 0,
+      dependsOn: [],
+      ownedPaths: [],
+      status: "pending",
+      attempts: 0,
+      failureHashes: [],
+      commitSha: null,
+      ...task,
+    })),
+  });
+  await writeTasks(repo, RUN_ID, tasks);
+
+  const now = new Date().toISOString();
+  await writeRunState(repo, RUN_ID, {
+    runId: RUN_ID,
+    baseBranch: "main",
+    baseSha: worktree.baseSha,
+    worktreePath: worktree.path,
+    status: "initialized",
+    currentWave: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  return { root, repo, origin, worktreePath: worktree.path, preWaveSha: worktree.baseSha };
+}
+
+/** Fake harness: edits a task-specific file and commits, or fails when FAKE_MODE=fail. */
+async function writeFakeHarness(root: string): Promise<string> {
+  const path = join(root, "fake-harness.sh");
+  await writeFile(
+    path,
+    [
+      "#!/bin/sh",
+      "set -eu",
+      'if [ "${FAKE_MODE:-ok}" = "fail" ]; then',
+      '  echo "fake harness failure" >&2',
+      "  exit 1",
+      "fi",
+      'if [ -n "${FAKE_FILE:-}" ]; then',
+      '  file="$FAKE_FILE"',
+      "else",
+      "  dir=$(pwd)",
+      '  task=${dir##*--}',
+      '  file="task-$task.txt"',
+      "fi",
+      "printf 'work %s\\n' \"$(basename \"$(pwd)\")\" > \"$file\"",
+      "git add -A",
+      'git -c user.name=fake -c user.email=fake@example.test commit -m "fake task commit" >/dev/null',
+      "",
+    ].join("\n")
+  );
+  await chmod(path, 0o755);
+  return path;
+}
+
+async function runWave(
+  repo: string,
+  deps: WaveDeps,
+  overrides: Partial<WaveInput> = {}
+): Promise<Awaited<ReturnType<typeof executeWave>>> {
+  const input = waveInputSchema.parse({
+    runId: RUN_ID,
+    harness: "claude",
+    maxWorkers: 4,
+    dryRun: false,
+    ...overrides,
+  });
+  return executeWave(input, { repoRoot: repo }, deps);
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("wave action", () => {
+  let root: string;
+  let savedClaudeBin: string | undefined;
+  let savedFakeMode: string | undefined;
+  let savedFakeFile: string | undefined;
+
+  beforeEach(async () => {
+    root = await makeTempDir("loopsync-wave-");
+    savedClaudeBin = process.env.LOOPSYNC_CLAUDE_BIN;
+    savedFakeMode = process.env.FAKE_MODE;
+    savedFakeFile = process.env.FAKE_FILE;
+  });
+
+  afterEach(async () => {
+    for (const [key, value] of [
+      ["LOOPSYNC_CLAUDE_BIN", savedClaudeBin],
+      ["FAKE_MODE", savedFakeMode],
+      ["FAKE_FILE", savedFakeFile],
+    ] as const) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    await removeTempDir(root);
+  });
+
+  it("starts workers with the configured stagger", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [
+        { id: "T1", title: "First" },
+        { id: "T2", title: "Second" },
+      ],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const waits: number[] = [];
+    const result = await executeWave(
+      waveInputSchema.parse({ runId: RUN_ID, harness: "claude", maxWorkers: 4, dryRun: false }),
+      { repoRoot: fixture.repo },
+      { staggerMs: 5000, delay: async (ms) => void waits.push(ms) }
+    );
+
+    expect(waits).toEqual([5000]);
+    expect(result.passed).toBe(true);
+    expect(result.action).toBe("advanced");
+  });
+
+  it("fails a task that changes a path outside ownedPaths", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "Owned", ownedPaths: ["src/**"] }],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const result = await runWave(fixture.repo, NO_WAIT);
+    expect(result.passed).toBe(false);
+    expect(result.action).toBe("failed");
+    expect(result.tasks[0]?.status).toBe("failed");
+    expect(result.tasks[0]?.reason).toContain("ownedPaths");
+
+    const head = (await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim();
+    expect(head).toBe(fixture.preWaveSha);
+    const tasks = await readTasks(fixture.repo, RUN_ID);
+    expect(tasks.tasks[0]?.attempts).toBe(1);
+    expect(tasks.tasks[0]?.failureHashes).toHaveLength(1);
+    expect(tasks.tasks[0]?.status).toBe("failed");
+  });
+
+  it("cherry-picks successful worker commits onto the candidate", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [
+        { id: "T1", title: "First" },
+        { id: "T2", title: "Second" },
+      ],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const result = await runWave(fixture.repo, NO_WAIT);
+    expect(result.passed).toBe(true);
+    expect(result.action).toBe("advanced");
+    expect(result.integrated).toEqual(["T1", "T2"]);
+    expect(result.verify?.passed).toBe(true);
+
+    const first = await readFile(join(fixture.worktreePath, "task-T1.txt"), "utf8");
+    const second = await readFile(join(fixture.worktreePath, "task-T2.txt"), "utf8");
+    expect(first).toContain("run1--T1");
+    expect(second).toContain("run1--T2");
+    const subjects = await git(fixture.worktreePath, ["log", "--format=%s", "-2"]);
+    expect(subjects.match(/fake task commit/g)).toHaveLength(2);
+
+    const tasks = await readTasks(fixture.repo, RUN_ID);
+    expect(tasks.currentWave).toBe(1);
+    for (const task of tasks.tasks) {
+      expect(task.status).toBe("completed");
+      expect(task.commitSha).toMatch(/^[0-9a-f]{40}$/);
+    }
+    const state = await readRunState(fixture.repo, RUN_ID);
+    expect(state.status).toBe("verified");
+    expect(state.currentWave).toBe(1);
+    const execution = await readFile(join(runDirectory(fixture.repo, RUN_ID), "EXECUTION.md"), "utf8");
+    expect(execution).toContain("| completed |");
+  });
+
+  it("resets the candidate and records a failure hash when candidate verification fails", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "First" }],
+      tier1: [{ id: "fail", cmd: "false", timeoutSec: 10, required: true }],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const result = await runWave(fixture.repo, NO_WAIT);
+    expect(result.passed).toBe(false);
+    expect(result.action).toBe("failed");
+    expect(result.verify?.passed).toBe(false);
+    expect(result.tasks[0]?.status).toBe("failed");
+    expect(result.tasks[0]?.failureHash).toMatch(/^[0-9a-f]{16}$/);
+
+    const head = (await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim();
+    expect(head).toBe(fixture.preWaveSha);
+    expect(await fileExists(join(fixture.worktreePath, "task-T1.txt"))).toBe(false);
+
+    const tasks = await readTasks(fixture.repo, RUN_ID);
+    expect(tasks.tasks[0]?.attempts).toBe(1);
+    expect(tasks.tasks[0]?.failureHashes).toHaveLength(1);
+    expect(tasks.tasks[0]?.status).toBe("failed");
+    expect(tasks.currentWave).toBe(0);
+
+    const verifyLog = await readFile(join(logsDir(fixture.repo, RUN_ID), "wave-0-verify.log"), "utf8");
+    expect(verifyLog).toContain("fail");
+  });
+
+  it("aborts after three identical failure hashes", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "First" }],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    process.env.FAKE_MODE = "fail";
+
+    const first = await runWave(fixture.repo, NO_WAIT);
+    expect(first.action).toBe("failed");
+    expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.attempts).toBe(1);
+
+    const second = await runWave(fixture.repo, NO_WAIT);
+    expect(second.action).toBe("failed");
+    expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.attempts).toBe(2);
+
+    const third = await runWave(fixture.repo, NO_WAIT);
+    expect(third.action).toBe("aborted");
+    expect(third.abortReason).toMatch(/Identical failure hash/);
+    expect(third.tasks[0]?.status).toBe("blocked");
+
+    const tasks = await readTasks(fixture.repo, RUN_ID);
+    expect(tasks.tasks[0]?.attempts).toBe(3);
+    expect(tasks.tasks[0]?.failureHashes).toHaveLength(3);
+    expect(tasks.tasks[0]?.status).toBe("blocked");
+  });
+
+  it("--dry-run prints the plan and changes nothing", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [
+        { id: "T1", title: "First" },
+        { id: "T2", title: "Second" },
+      ],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const tasksPath = join(runDirectory(fixture.repo, RUN_ID), "tasks.json");
+    const statePath = join(runDirectory(fixture.repo, RUN_ID), "state.json");
+    const tasksBefore = await readFile(tasksPath, "utf8");
+    const stateBefore = await readFile(statePath, "utf8");
+    const headBefore = (await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim();
+    const worktreesBefore = await readdir(join(fixture.repo, ".loopsync", "worktrees"));
+
+    const input = waveInputSchema.parse({ runId: RUN_ID, dryRun: true });
+    const result = await waveAction.handler(input, { repoRoot: fixture.repo });
+
+    expect(result.action).toBe("planned");
+    expect(result.dryRun).toBe(true);
+    expect(result.plan).toHaveLength(2);
+    expect(result.plan[0]?.worktreePath).toContain("run1--T1");
+    expect(result.plan[0]?.branch).toBe("loopsync/run1--T1");
+    expect(result.plan[0]?.argv.args).toContain("-p");
+
+    expect(await readFile(tasksPath, "utf8")).toBe(tasksBefore);
+    expect(await readFile(statePath, "utf8")).toBe(stateBefore);
+    expect((await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim()).toBe(headBefore);
+    expect(await readdir(join(fixture.repo, ".loopsync", "worktrees"))).toEqual(worktreesBefore);
+    expect(await fileExists(logsDir(fixture.repo, RUN_ID))).toBe(false);
+    expect(await fileExists(join(runDirectory(fixture.repo, RUN_ID), "mcp"))).toBe(false);
+  });
+
+  it("fails the task and restores the candidate on a cherry-pick conflict", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [
+        { id: "T1", title: "First" },
+        { id: "T2", title: "Second" },
+      ],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    process.env.FAKE_FILE = "shared.txt";
+
+    const result = await runWave(fixture.repo, NO_WAIT);
+    expect(result.passed).toBe(false);
+    expect(result.action).toBe("failed");
+    expect(result.integrated).toEqual([]);
+    const failed = result.tasks.find((task) => task.taskId === "T2");
+    expect(failed?.status).toBe("failed");
+    expect(failed?.reason).toContain("Cherry-pick failed");
+
+    const head = (await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim();
+    expect(head).toBe(fixture.preWaveSha);
+    expect(await fileExists(join(fixture.worktreePath, "shared.txt"))).toBe(false);
+  });
+});

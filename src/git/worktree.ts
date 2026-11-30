@@ -118,7 +118,10 @@ export async function createWorktree(
     throw new WorktreeGuardError("createWorktree requires a non-empty baseRef");
   }
 
-  if (await hasRemote(repoRoot, "origin")) {
+  // A raw commit SHA exists locally (for example, the candidate HEAD) and cannot be fetched
+  // by name from the remote; only branch/tag refs need a fetch first.
+  const fullSha = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(safeBaseRef);
+  if (!fullSha && (await hasRemote(repoRoot, "origin"))) {
     const fetchRef = safeBaseRef.startsWith("origin/")
       ? safeBaseRef.slice("origin/".length)
       : safeBaseRef;

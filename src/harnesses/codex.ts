@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { launchHarness } from "./launch.js";
+import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
 
 export interface CodexLaunchOptions {
   prompt: string;
@@ -27,3 +29,22 @@ export async function launchCodex(options: CodexLaunchOptions): Promise<number> 
     child.on("close", (code) => resolve(code ?? 1));
   });
 }
+
+export function buildCodexHarnessArgv(options: HarnessLaunchOptions): HarnessCommand {
+  return {
+    cmd: process.env.LOOPSYNC_CODEX_BIN || "codex",
+    args: buildCodexArgv({
+      prompt: options.prompt,
+      cwd: options.cwd,
+      planning: options.mode === "plan",
+    }),
+  };
+}
+
+export const codexHarness: Harness = {
+  name: "codex",
+  buildArgv: buildCodexHarnessArgv,
+  launch(options) {
+    return launchHarness(buildCodexHarnessArgv(options), options);
+  },
+};

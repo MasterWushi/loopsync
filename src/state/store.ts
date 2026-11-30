@@ -59,6 +59,8 @@ export const runStateSchema = z.object({
   status: runStatusSchema.default("initialized"),
   currentWave: z.number().int().nonnegative().default(0),
   createdAt: z.string().default(() => new Date().toISOString()),
+  /** When the run's wall-clock budget started; falls back to createdAt for older state. */
+  startedAt: z.string().optional(),
   updatedAt: z.string().default(() => new Date().toISOString()),
 });
 

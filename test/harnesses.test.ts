@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildClaudeArgv, writeClaudeMcpConfig } from "../src/harnesses/claude.js";
 import { buildCodexArgv } from "../src/harnesses/codex.js";
+import { getHarness } from "../src/harnesses/index.js";
+import { buildOpencodeArgv } from "../src/harnesses/opencode.js";
+import { buildPiArgv } from "../src/harnesses/pi.js";
 import { makeTempDir, removeTempDir } from "./helpers.js";
 
 describe("harness launchers", () => {
@@ -65,5 +68,53 @@ describe("harness launchers", () => {
       "--json",
       "plan it",
     ]);
+  });
+
+  it("builds headless Pi argv with JSON output and a read-only plan mode", () => {
+    expect(buildPiArgv({ prompt: "do it", mode: "work" })).toEqual([
+      "-p",
+      "--mode",
+      "json",
+      "--no-session",
+      "do it",
+    ]);
+    expect(buildPiArgv({ prompt: "plan it", mode: "plan", model: "anthropic/claude" })).toEqual([
+      "-p",
+      "--mode",
+      "json",
+      "--no-session",
+      "--model",
+      "anthropic/claude",
+      "--tools",
+      "read",
+      "plan it",
+    ]);
+  });
+
+  it("builds headless OpenCode argv with JSON output and a model", () => {
+    expect(buildOpencodeArgv({ prompt: "do it", mode: "work" })).toEqual([
+      "run",
+      "--format",
+      "json",
+      "do it",
+    ]);
+    expect(buildOpencodeArgv({ prompt: "plan it", mode: "plan", model: "openai/gpt" })).toEqual([
+      "run",
+      "--format",
+      "json",
+      "--model",
+      "openai/gpt",
+      "plan it",
+    ]);
+  });
+
+  it("exposes all four harnesses through getHarness", () => {
+    expect(["claude", "codex", "pi", "opencode"].map((name) => getHarness(name).name)).toEqual([
+      "claude",
+      "codex",
+      "pi",
+      "opencode",
+    ]);
+    expect(() => getHarness("missing")).toThrow(/Unknown harness/);
   });
 });

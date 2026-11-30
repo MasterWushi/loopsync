@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { launchHarness } from "./launch.js";
+import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
 
 export interface ClaudeLaunchOptions {
   prompt: string;
@@ -81,3 +83,32 @@ export async function launchClaudeWithMcp(
     await rm(config.directory, { recursive: true, force: true });
   }
 }
+
+/** Where the harness abstraction writes the temporary MCP config. */
+export function claudeMcpConfigPath(mcpConfigDir: string): string {
+  return join(mcpConfigDir, "loopsync-mcp.json");
+}
+
+export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCommand {
+  return {
+    cmd: process.env.LOOPSYNC_CLAUDE_BIN || "claude",
+    args: buildClaudeArgv({
+      prompt: options.prompt,
+      cwd: options.cwd,
+      mcpConfigPath: claudeMcpConfigPath(options.mcpConfigDir),
+      maxTurns: options.maxTurns,
+      maxBudgetUsd: options.maxBudgetUsd,
+      permissionMode: options.mode === "plan" ? "plan" : "dontAsk",
+    }),
+  };
+}
+
+export const claudeHarness: Harness = {
+  name: "claude",
+  buildArgv: buildClaudeHarnessArgv,
+  async launch(options) {
+    await mkdir(options.mcpConfigDir, { recursive: true });
+    await writeClaudeMcpConfig({ directory: options.mcpConfigDir });
+    return launchHarness(buildClaudeHarnessArgv(options), options);
+  },
+};

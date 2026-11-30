@@ -1,0 +1,997 @@
+import { createHash } from "node:crypto";
+import { access, readFile, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { defineAction, type ActionContext } from "./define-action.js";
+import { runVerify, type VerifyResult } from "./verify.js";
+import {
+  DEFAULT_LOOPSYNC_CONFIG,
+  loadLoopsyncConfig,
+  type LoopsyncConfig,
+} from "../adapters/detector.js";
+import { currentHeadSha, gitOutput } from "../git/drift.js";
+import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/worktree.js";
+import { evaluateFailureHash, matchesGlob, redactSecrets } from "../guards/circuit-breaker.js";
+import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
+import type { HarnessResult } from "../harnesses/types.js";
+import {
+  logsDir,
+  readReceipt,
+  readRunState,
+  readTasks,
+  runDirectory,
+  writeExecutionMd,
+  writeFileAtomic,
+  writeRunState,
+  writeTasks,
+  type Task,
+  type TasksJson,
+  type VerificationReceipt,
+} from "../state/store.js";
+
+export const waveInputSchema = z
+  .object({
+    runId: z.string().min(1).optional(),
+    harness: z.enum(harnessNames).default("claude"),
+    maxWorkers: z.coerce.number().int().positive().default(4),
+    dryRun: z.boolean().default(false),
+  })
+  .strict();
+
+export type WaveInput = z.infer<typeof waveInputSchema>;
+
+export type WaveTaskStatus = "completed" | "failed" | "blocked" | "skipped";
+
+export interface WaveTaskOutcome {
+  taskId: string;
+  status: WaveTaskStatus;
+  reason?: string;
+  commitSha?: string;
+  failureHash?: string;
+}
+
+export interface WavePlanEntry {
+  taskId: string;
+  title: string;
+  worktreePath: string;
+  branch: string;
+  argv: { cmd: string; args: string[] };
+}
+
+export interface WaveVerifySummary {
+  passed: boolean;
+  sha: string;
+  receiptPath: string;
+}
+
+export interface WaveResult {
+  runId: string;
+  wave: number | null;
+  harness: HarnessName;
+  dryRun: boolean;
+  candidate: { worktreePath: string; branch: string; baseSha: string };
+  plan: WavePlanEntry[];
+  tasks: WaveTaskOutcome[];
+  integrated: string[];
+  verify: WaveVerifySummary | null;
+  currentWave: number;
+  passed: boolean;
+  action: "planned" | "none" | "advanced" | "failed" | "aborted";
+  abortReason?: string;
+  warnings: string[];
+}
+
+export interface WaveDeps {
+  /** Delay between worker starts. The first worker starts immediately. */
+  staggerMs: number;
+  delay: (ms: number) => Promise<void>;
+}
+
+export const DEFAULT_WAVE_DEPS: WaveDeps = {
+  staggerMs: 5000,
+  delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+interface WorkerEntry {
+  task: Task;
+  worktreePath: string;
+  branch: string;
+  prompt: string;
+  logPath: string;
+}
+
+interface WorkerOutcome {
+  task: Task;
+  ok: boolean;
+  commits: string[];
+  commitSha?: string;
+  reason?: string;
+  failureHash?: string;
+  excerpt?: string;
+}
+
+interface FailureRecord {
+  taskId: string;
+  failureHash: string;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** git errors carry stdout/stderr on the thrown object; keep the useful part. */
+function commandOutput(error: unknown): string {
+  if (error && typeof error === "object") {
+    const record = error as { stderr?: unknown; stdout?: unknown; message?: unknown };
+    if (typeof record.stderr === "string" && record.stderr.trim()) {
+      return record.stderr.trim();
+    }
+    if (typeof record.stdout === "string" && record.stdout.trim()) {
+      return record.stdout.trim();
+    }
+    if (typeof record.message === "string" && record.message.trim()) {
+      return record.message.trim();
+    }
+  }
+  return errorMessage(error);
+}
+
+function splitLines(output: string): string[] {
+  return output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function firstLines(text: string, count: number): string {
+  return splitLines(text).slice(0, count).join("; ");
+}
+
+async function readOptional(path: string): Promise<string> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return "";
+    }
+    throw error;
+  }
+}
+
+function tail(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  return trimmed.length <= maxChars ? trimmed : trimmed.slice(trimmed.length - maxChars);
+}
+
+/** Stable failure hash: redact secrets and remove paths, timestamps and durations. */
+function hashText(text: string, cwd: string): string {
+  const normalized = redactSecrets(text)
+    .replaceAll(cwd, "<WORKTREE>")
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\dZ]*\b/g, "<TS>")
+    .replace(/\b\d+ms\b/g, "<MS>")
+    .trim();
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+}
+
+/** Hash only the parts of a receipt that should repeat across identical attempts. */
+function receiptFailureHash(receipt: VerificationReceipt): string {
+  const parts: string[] = [];
+  for (const check of receipt.tier1) {
+    if (!check.passed) {
+      parts.push(`tier1:${check.id}:${check.failureHash ?? String(check.exitCode)}`);
+    }
+  }
+  if (receipt.drift.status === "conflicted") {
+    parts.push(`drift:${receipt.drift.conflictedFiles.join(",")}`);
+  }
+  if (receipt.guard && !receipt.guard.ok) {
+    parts.push(`guard:${receipt.guard.violations.join(";")}`);
+  }
+  const basis = parts.length > 0 ? parts.sort().join("\n") : "unknown";
+  return createHash("sha256").update(basis).digest("hex").slice(0, 16);
+}
+
+function assertSafeTaskId(taskId: string): void {
+  if (!taskId || taskId === "." || taskId === ".." || !/^[A-Za-z0-9._-]+$/.test(taskId)) {
+    throw new Error(
+      `Task id must match [A-Za-z0-9._-]+ to name a worktree and branch (got ${JSON.stringify(taskId)})`
+    );
+  }
+}
+
+/**
+ * Worker prompt: a shared static prefix (AGENTS.md + pinned SPEC), the task, then a
+ * dynamic suffix with the attempt number, last failure excerpts and budget.
+ * No timestamps or run ids appear in the prompt.
+ */
+async function buildWorkerPrompt(options: {
+  candidatePath: string;
+  repoRoot: string;
+  runId: string;
+  wave: number;
+  task: Task;
+  budget: TasksJson["budget"];
+  maxRetries: number;
+}): Promise<string> {
+  const runDir = runDirectory(options.repoRoot, options.runId);
+  const logDir = logsDir(options.repoRoot, options.runId);
+  const [agents, spec, previousWorkerLog, previousVerifyLog] = await Promise.all([
+    readOptional(join(options.candidatePath, "AGENTS.md")),
+    readOptional(join(runDir, "SPEC.md")),
+    readOptional(join(logDir, `wave-${options.wave}-${options.task.id}.log`)),
+    readOptional(join(logDir, `wave-${options.wave}-verify.log`)),
+  ]);
+
+  const sections: string[] = [];
+  if (agents.trim()) {
+    sections.push(agents.trim());
+  }
+  sections.push(
+    "# Pinned SPEC",
+    spec.trim() || "_No SPEC.md was found in the run directory._",
+    "# Task",
+    [
+      `ID: ${options.task.id}`,
+      `Title: ${options.task.title}`,
+      `Depends on: ${options.task.dependsOn.join(", ") || "none"}`,
+      `Owned paths: ${options.task.ownedPaths.join(", ") || "unrestricted"}`,
+    ].join("\n")
+  );
+
+  const dynamic: string[] = [
+    "## Attempt",
+    `Attempt ${options.task.attempts + 1} of at most ${options.maxRetries} for this wave.`,
+    `Budget: ${options.budget.maxTurnsPerTask} turns, ` +
+      `${options.budget.maxTaskWallClockSec}s wall clock per task, ` +
+      `$${options.budget.maxRunUsd} run budget.`,
+  ];
+  const workerTail = tail(previousWorkerLog, 1200);
+  if (workerTail) {
+    dynamic.push("## Last worker output (tail)", workerTail);
+  }
+  const verifyTail = tail(previousVerifyLog, 1600);
+  if (verifyTail) {
+    dynamic.push("## Last candidate verification failure (tail)", verifyTail);
+  }
+  sections.push(dynamic.join("\n\n"));
+
+  return sections.join("\n\n");
+}
+
+async function assertBranchNotPushed(repoRoot: string, branch: string): Promise<void> {
+  const remotes = splitLines(await gitOutput(repoRoot, ["remote"]));
+  if (!remotes.includes("origin")) {
+    return;
+  }
+  const remoteRefs = await gitOutput(repoRoot, [
+    "ls-remote",
+    "--heads",
+    "origin",
+    `refs/heads/${branch}`,
+  ]);
+  if (remoteRefs.trim()) {
+    throw new Error(`Worker pushed ${branch} to origin; workers must commit locally only`);
+  }
+}
+
+/**
+ * Run the post-exit worker guards from V1_DESIGN §2.6:
+ * correct worktree toplevel, no remote push, ownedPaths, protected paths, and commits.
+ */
+async function inspectWorker(
+  entry: WorkerEntry,
+  result: HarnessResult,
+  options: { repoRoot: string; baseSha: string; timeoutSec: number; config: LoopsyncConfig }
+): Promise<WorkerOutcome> {
+  const problems: string[] = [];
+  if (result.timedOut) {
+    problems.push(`Worker timed out after ${options.timeoutSec}s`);
+  }
+  if (result.exitCode !== 0) {
+    problems.push(`Worker exited with code ${result.exitCode}`);
+  }
+
+  let commits: string[] = [];
+  try {
+    await assertInsideWorktree(entry.worktreePath, entry.worktreePath);
+
+    const dirty = (await gitOutput(entry.worktreePath, ["status", "--porcelain"])).trim();
+    if (dirty) {
+      problems.push(`Worker left uncommitted changes: ${firstLines(dirty, 5)}`);
+    }
+
+    commits = splitLines(
+      await gitOutput(entry.worktreePath, ["rev-list", "--reverse", `${options.baseSha}..HEAD`])
+    );
+    if (commits.length === 0) {
+      problems.push("Worker made no commits");
+    }
+
+    const changed = splitLines(
+      await gitOutput(entry.worktreePath, ["diff", "--name-only", `${options.baseSha}..HEAD`])
+    );
+    if (changed.length === 0) {
+      problems.push("Worker changed no files");
+    }
+    if (entry.task.ownedPaths.length > 0) {
+      const outside = changed.filter((path) => !matchesGlob(path, entry.task.ownedPaths));
+      if (outside.length > 0) {
+        problems.push(`Changed paths outside ownedPaths: ${outside.join(", ")}`);
+      }
+    }
+    const protectedMatches = changed.filter((path) =>
+      matchesGlob(path, options.config.guards.protectedPaths)
+    );
+    if (protectedMatches.length > 0) {
+      problems.push(`Protected paths modified: ${protectedMatches.join(", ")}`);
+    }
+
+    await assertBranchNotPushed(options.repoRoot, entry.branch);
+  } catch (error) {
+    problems.push(errorMessage(error));
+  }
+
+  if (problems.length === 0) {
+    return { task: entry.task, ok: true, commits };
+  }
+  const reason = problems.join("; ");
+  return {
+    task: entry.task,
+    ok: false,
+    commits: [],
+    reason,
+    failureHash: hashText(`${reason}\n${tail(result.excerpt, 1000)}`, entry.worktreePath),
+    excerpt: tail(result.excerpt, 1000),
+  };
+}
+
+async function launchWorker(
+  entry: WorkerEntry,
+  options: {
+    repoRoot: string;
+    harness: HarnessName;
+    baseSha: string;
+    timeoutSec: number;
+    config: LoopsyncConfig;
+    budget: TasksJson["budget"];
+    mcpConfigDir: string;
+    signal?: AbortSignal;
+  }
+): Promise<WorkerOutcome> {
+  let result: HarnessResult;
+  try {
+    result = await getHarness(options.harness).launch({
+      cwd: entry.worktreePath,
+      prompt: entry.prompt,
+      mode: "work",
+      maxTurns: options.budget.maxTurnsPerTask,
+      maxBudgetUsd: options.budget.maxRunUsd,
+      timeoutSec: options.timeoutSec,
+      mcpConfigDir: options.mcpConfigDir,
+      logPath: entry.logPath,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+  } catch (error) {
+    const reason = `Harness launch failed: ${errorMessage(error)}`;
+    return {
+      task: entry.task,
+      ok: false,
+      commits: [],
+      reason,
+      failureHash: hashText(reason, entry.worktreePath),
+    };
+  }
+  return inspectWorker(entry, result, options);
+}
+
+/** Launch at most `maxWorkers` workers in parallel, with a stagger between starts. */
+async function runWorkers(
+  entries: WorkerEntry[],
+  deps: WaveDeps,
+  maxWorkers: number,
+  launch: (entry: WorkerEntry) => Promise<WorkerOutcome>
+): Promise<WorkerOutcome[]> {
+  const outcomes: WorkerOutcome[] = [];
+  let started = 0;
+  for (let index = 0; index < entries.length; index += maxWorkers) {
+    const batch = entries.slice(index, index + maxWorkers);
+    const pending: Promise<WorkerOutcome>[] = [];
+    for (const entry of batch) {
+      if (started > 0) {
+        await deps.delay(deps.staggerMs);
+      }
+      started += 1;
+      pending.push(launch(entry));
+    }
+    outcomes.push(...(await Promise.all(pending)));
+  }
+  return outcomes;
+}
+
+/** Cherry-pick one worker's commits; abort only this pick when it conflicts. */
+async function integrateOutcome(
+  outcome: WorkerOutcome,
+  candidatePath: string
+): Promise<WorkerOutcome> {
+  if (!outcome.ok) {
+    return outcome;
+  }
+  try {
+    await gitOutput(candidatePath, ["cherry-pick", ...outcome.commits]);
+    const commitSha = await currentHeadSha(candidatePath);
+    return { ...outcome, commitSha };
+  } catch (error) {
+    const detail = redactSecrets(commandOutput(error));
+    try {
+      await gitOutput(candidatePath, ["cherry-pick", "--abort"]);
+    } catch {
+      // No sequencer state to abort; the reset below still restores the candidate.
+    }
+    return {
+      task: outcome.task,
+      ok: false,
+      commits: [],
+      reason: `Cherry-pick failed: ${detail}`,
+      failureHash: hashText(detail, candidatePath),
+    };
+  }
+}
+
+function applyFailures(
+  tasksJson: TasksJson,
+  records: FailureRecord[],
+  config: LoopsyncConfig
+): { tasks: TasksJson; aborted: boolean; abortReason?: string } {
+  const byId = new Map(records.map((record) => [record.taskId, record]));
+  let aborted = false;
+  let abortReason: string | undefined;
+
+  const tasks = tasksJson.tasks.map((task) => {
+    const record = byId.get(task.id);
+    if (!record) {
+      return task;
+    }
+    const attempts = task.attempts + 1;
+    const failureHashes = [...task.failureHashes, record.failureHash];
+    const decision = evaluateFailureHash(
+      task.failureHashes,
+      record.failureHash,
+      config.circuitBreakers.identicalFailureAbortCount
+    );
+    let status: Task["status"] = "failed";
+    if (decision.abort) {
+      status = "blocked";
+      aborted = true;
+      abortReason ??= `Task ${task.id}: ${decision.reason}`;
+    } else if (attempts >= config.circuitBreakers.maxWaveRetries) {
+      status = "blocked";
+      aborted = true;
+      abortReason ??= `Task ${task.id} reached maxWaveRetries (${config.circuitBreakers.maxWaveRetries})`;
+    }
+    return { ...task, attempts, failureHashes, status };
+  });
+
+  return {
+    tasks: { ...tasksJson, tasks },
+    aborted,
+    ...(abortReason ? { abortReason } : {}),
+  };
+}
+
+/** `git reset --hard` is only ever called after the candidate worktree is asserted. */
+async function resetCandidate(candidatePath: string, sha: string): Promise<void> {
+  await assertInsideWorktree(candidatePath, candidatePath);
+  try {
+    await gitOutput(candidatePath, ["cherry-pick", "--abort"]);
+  } catch {
+    // Nothing in progress.
+  }
+  await gitOutput(candidatePath, ["reset", "--hard", sha]);
+}
+
+async function writeVerifyFailureLog(
+  repoRoot: string,
+  runId: string,
+  wave: number,
+  receipt: VerificationReceipt
+): Promise<string> {
+  const lines: string[] = [];
+  for (const check of receipt.tier1) {
+    if (!check.passed) {
+      lines.push(`## ${check.id} (exit ${check.exitCode})\n${check.excerpt}`);
+    }
+  }
+  if (receipt.guard && !receipt.guard.ok) {
+    lines.push(`## Diff guard\n${receipt.guard.violations.join("\n")}`);
+  }
+  if (receipt.drift.status === "conflicted") {
+    lines.push(`## Drift\n${receipt.drift.conflictedFiles.join("\n")}`);
+  }
+  if (lines.length === 0) {
+    lines.push(JSON.stringify(receipt, null, 2));
+  }
+  const target = join(logsDir(repoRoot, runId), `wave-${wave}-verify.log`);
+  await writeFileAtomic(target, `${redactSecrets(lines.join("\n\n"))}\n`);
+  return target;
+}
+
+async function cleanupWorkers(
+  repoRoot: string,
+  entries: WorkerEntry[],
+  warnings: string[]
+): Promise<void> {
+  for (const entry of entries) {
+    try {
+      await removeWorktree(repoRoot, entry.worktreePath, true);
+    } catch {
+      try {
+        await access(entry.worktreePath);
+        warnings.push(`Could not remove worker worktree ${entry.worktreePath}`);
+      } catch {
+        // The worktree was never created; nothing to remove.
+      }
+    }
+    try {
+      const existing = (await gitOutput(repoRoot, ["branch", "--list", entry.branch])).trim();
+      if (existing) {
+        await gitOutput(repoRoot, ["branch", "-D", entry.branch]);
+      }
+    } catch (error) {
+      warnings.push(`Could not delete worker branch ${entry.branch}: ${errorMessage(error)}`);
+    }
+  }
+  try {
+    await gitOutput(repoRoot, ["worktree", "prune"]);
+  } catch {
+    // Prune is best-effort cleanup.
+  }
+}
+
+function workerTimeoutSec(deadline: number, maxTaskSec: number): number {
+  const remainingSec = Math.floor((deadline - Date.now()) / 1000);
+  if (!Number.isFinite(remainingSec)) {
+    return maxTaskSec;
+  }
+  return Math.max(1, Math.min(maxTaskSec, remainingSec));
+}
+
+/**
+ * Run exactly one wave. The `wave` action calls this with 5-second stagger; tests inject
+ * `deps` so they never wait for the real stagger.
+ */
+export async function executeWave(
+  input: WaveInput,
+  ctx: ActionContext,
+  deps: WaveDeps = DEFAULT_WAVE_DEPS
+): Promise<WaveResult> {
+  const runId = input.runId ?? ctx.runId;
+  if (!runId) {
+    throw new Error("wave requires --run-id (or a run id in the action context)");
+  }
+  const repoRoot = ctx.repoRoot;
+  const tasksJson = await readTasks(repoRoot, runId);
+  const state = await readRunState(repoRoot, runId);
+  if (!state.worktreePath) {
+    throw new Error(`Run ${runId} has no worktreePath in state.json`);
+  }
+  const candidatePath = state.worktreePath;
+  await assertInsideWorktree(candidatePath, candidatePath);
+  // The candidate must be the run's isolated worktree, never the main checkout.
+  const expectedCandidatePath = join(repoRoot, ".loopsync", "worktrees", runId);
+  const actualCandidate = await realpath(candidatePath);
+  let expectedCandidate: string;
+  try {
+    expectedCandidate = await realpath(expectedCandidatePath);
+  } catch {
+    throw new Error(`Run ${runId} worktree not found at ${expectedCandidatePath}`);
+  }
+  if (actualCandidate !== expectedCandidate) {
+    throw new Error(
+      `Run ${runId} candidate worktree resolves to ${actualCandidate}, expected ${expectedCandidate}`
+    );
+  }
+  const candidateBranch = (await gitOutput(candidatePath, ["branch", "--show-current"])).trim();
+  if (!candidateBranch) {
+    throw new Error(`Run ${runId} candidate worktree has a detached HEAD`);
+  }
+  const preWaveSha = await currentHeadSha(candidatePath);
+  const dirty = (await gitOutput(candidatePath, ["status", "--porcelain"])).trim();
+  if (dirty) {
+    throw new Error(
+      `Candidate worktree ${candidatePath} has uncommitted changes; commit or discard them before running a wave.`
+    );
+  }
+  const config =
+    (await loadLoopsyncConfig(repoRoot)) ??
+    (await loadLoopsyncConfig(candidatePath)) ??
+    DEFAULT_LOOPSYNC_CONFIG;
+
+  const baseResult = {
+    runId,
+    harness: input.harness,
+    dryRun: input.dryRun,
+    candidate: { worktreePath: candidatePath, branch: candidateBranch, baseSha: preWaveSha },
+  };
+
+  const notDone = tasksJson.tasks.filter(
+    (task) => task.status !== "completed" && task.status !== "skipped"
+  );
+  if (notDone.length === 0) {
+    return {
+      ...baseResult,
+      wave: null,
+      plan: [],
+      tasks: [],
+      integrated: [],
+      verify: null,
+      currentWave: tasksJson.currentWave,
+      passed: true,
+      action: "none",
+      warnings: [],
+    };
+  }
+
+  const wave = Math.min(...notDone.map((task) => task.wave));
+  const waveTasks = tasksJson.tasks.filter((task) => task.wave === wave);
+  const runnable = waveTasks.filter(
+    (task) => task.status === "pending" || task.status === "failed"
+  );
+  if (runnable.length === 0) {
+    const statuses = [...new Set(waveTasks.map((task) => task.status))].join(", ");
+    throw new Error(
+      `Wave ${wave} has no pending or failed tasks (statuses: ${statuses}); resolve them before continuing.`
+    );
+  }
+
+  const byId = new Map(tasksJson.tasks.map((task) => [task.id, task]));
+  for (const task of runnable) {
+    for (const dependencyId of task.dependsOn) {
+      const dependency = byId.get(dependencyId);
+      if (!dependency || dependency.status !== "completed") {
+        throw new Error(
+          `Task ${task.id} in wave ${wave} depends on ${dependencyId}, which is not completed.`
+        );
+      }
+    }
+  }
+
+  const exhausted = runnable.filter(
+    (task) => task.attempts >= config.circuitBreakers.maxWaveRetries
+  );
+  if (exhausted.length > 0) {
+    return {
+      ...baseResult,
+      wave,
+      plan: [],
+      tasks: [],
+      integrated: [],
+      verify: null,
+      currentWave: tasksJson.currentWave,
+      passed: false,
+      action: "aborted",
+      abortReason: `Task(s) ${exhausted
+        .map((task) => task.id)
+        .join(", ")} reached maxWaveRetries (${config.circuitBreakers.maxWaveRetries})`,
+      warnings: [],
+    };
+  }
+
+  const runStartedMs = Date.parse(state.startedAt ?? state.createdAt);
+  const deadline = Number.isFinite(runStartedMs)
+    ? runStartedMs + config.circuitBreakers.maxRunWallClockSec * 1000
+    : Number.POSITIVE_INFINITY;
+  if (Date.now() >= deadline) {
+    return {
+      ...baseResult,
+      wave,
+      plan: [],
+      tasks: [],
+      integrated: [],
+      verify: null,
+      currentWave: tasksJson.currentWave,
+      passed: false,
+      action: "aborted",
+      abortReason: `Run wall clock exceeded maxRunWallClockSec (${config.circuitBreakers.maxRunWallClockSec}s)`,
+      warnings: [],
+    };
+  }
+
+  const mcpConfigDir = join(runDirectory(repoRoot, runId), "mcp");
+  const timeoutSec = workerTimeoutSec(deadline, config.circuitBreakers.maxTaskWallClockSec);
+  const workerEntries: WorkerEntry[] = [];
+  for (const task of runnable) {
+    const workerName = `${runId}--${task.id}`;
+    workerEntries.push({
+      task,
+      worktreePath: join(repoRoot, ".loopsync", "worktrees", workerName),
+      branch: `loopsync/${workerName}`,
+      prompt: "",
+      logPath: join(logsDir(repoRoot, runId), `wave-${wave}-${task.id}.log`),
+    });
+  }
+
+  if (input.dryRun) {
+    const harness = getHarness(input.harness);
+    const plan: WavePlanEntry[] = [];
+    for (const entry of workerEntries) {
+      assertSafeTaskId(entry.task.id);
+      const prompt = await buildWorkerPrompt({
+        candidatePath,
+        repoRoot,
+        runId,
+        wave,
+        task: entry.task,
+        budget: tasksJson.budget,
+        maxRetries: config.circuitBreakers.maxWaveRetries,
+      });
+      const argv = harness.buildArgv({
+        cwd: entry.worktreePath,
+        prompt,
+        mode: "work",
+        maxTurns: tasksJson.budget.maxTurnsPerTask,
+        maxBudgetUsd: tasksJson.budget.maxRunUsd,
+        timeoutSec,
+        mcpConfigDir,
+        logPath: entry.logPath,
+      });
+      plan.push({
+        taskId: entry.task.id,
+        title: entry.task.title,
+        worktreePath: entry.worktreePath,
+        branch: entry.branch,
+        argv,
+      });
+    }
+    return {
+      ...baseResult,
+      wave,
+      plan,
+      tasks: [],
+      integrated: [],
+      verify: null,
+      currentWave: tasksJson.currentWave,
+      passed: true,
+      action: "planned",
+      warnings: [],
+    };
+  }
+
+  const warnings: string[] = [];
+  const outcomeById = new Map<string, WorkerOutcome>();
+  let tasksAfter = tasksJson;
+  let verifySummary: WaveVerifySummary | null = null;
+  let action: WaveResult["action"] = "failed";
+  let abortReason: string | undefined;
+  let passed = false;
+
+  await writeRunState(repoRoot, runId, {
+    ...state,
+    status: "running",
+    updatedAt: new Date().toISOString(),
+  });
+
+  try {
+    // Recreate worker worktrees from the candidate HEAD. Stale workers from a crashed
+    // invocation are removed first.
+    const launchEntries: WorkerEntry[] = [];
+    for (const entry of workerEntries) {
+      try {
+        assertSafeTaskId(entry.task.id);
+        await removeWorktree(repoRoot, entry.worktreePath, true).catch(() => undefined);
+        await gitOutput(repoRoot, ["branch", "-D", entry.branch]).catch(() => undefined);
+        const leftover = (await gitOutput(repoRoot, ["branch", "--list", entry.branch])).trim();
+        if (leftover) {
+          throw new Error(`Worker branch ${entry.branch} is still checked out in another worktree`);
+        }
+        await createWorktree(repoRoot, entry.branch, preWaveSha, `${runId}--${entry.task.id}`);
+        entry.prompt = await buildWorkerPrompt({
+          candidatePath,
+          repoRoot,
+          runId,
+          wave,
+          task: entry.task,
+          budget: tasksJson.budget,
+          maxRetries: config.circuitBreakers.maxWaveRetries,
+        });
+        launchEntries.push(entry);
+      } catch (error) {
+        const reason = `Failed to create worker worktree: ${errorMessage(error)}`;
+        outcomeById.set(entry.task.id, {
+          task: entry.task,
+          ok: false,
+          commits: [],
+          reason,
+          failureHash: hashText(reason, entry.worktreePath),
+        });
+      }
+    }
+
+    const launched = await runWorkers(launchEntries, deps, input.maxWorkers, (entry) =>
+      launchWorker(entry, {
+        repoRoot,
+        harness: input.harness,
+        baseSha: preWaveSha,
+        timeoutSec,
+        config,
+        budget: tasksJson.budget,
+        mcpConfigDir,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      })
+    );
+    for (const outcome of launched) {
+      outcomeById.set(outcome.task.id, outcome);
+    }
+
+    // Integrate successful workers in task-id order.
+    const ordered = [...outcomeById.values()].sort((left, right) =>
+      left.task.id.localeCompare(right.task.id, undefined, { numeric: true })
+    );
+    for (const outcome of ordered) {
+      if (!outcome.ok) {
+        continue;
+      }
+      const integratedOutcome = await integrateOutcome(outcome, candidatePath);
+      outcomeById.set(integratedOutcome.task.id, integratedOutcome);
+    }
+
+    const finalOutcomes = runnable
+      .map((task) => outcomeById.get(task.id))
+      .filter((outcome): outcome is WorkerOutcome => outcome !== undefined);
+    const failures = finalOutcomes.filter((outcome) => !outcome.ok);
+
+    if (failures.length === 0) {
+      let verifyResult: VerifyResult;
+      try {
+        verifyResult = await runVerify({ runId }, { repoRoot, cwd: candidatePath });
+      } catch (error) {
+        await resetCandidate(candidatePath, preWaveSha);
+        await writeRunState(repoRoot, runId, {
+          ...state,
+          status: "failed",
+          updatedAt: new Date().toISOString(),
+        });
+        throw error;
+      }
+      verifySummary = {
+        passed: verifyResult.passed,
+        sha: verifyResult.sha,
+        receiptPath: verifyResult.receiptPath,
+      };
+
+      if (verifyResult.passed) {
+        const commitById = new Map(
+          finalOutcomes.map((outcome) => [outcome.task.id, outcome.commitSha ?? null])
+        );
+        tasksAfter = {
+          ...tasksJson,
+          currentWave: wave + 1,
+          tasks: tasksJson.tasks.map((task) =>
+            commitById.has(task.id)
+              ? { ...task, status: "completed", commitSha: commitById.get(task.id) ?? null }
+              : task
+          ),
+        };
+        await writeTasks(repoRoot, runId, tasksAfter);
+        await writeRunState(repoRoot, runId, {
+          ...state,
+          status: "verified",
+          currentWave: tasksAfter.currentWave,
+          updatedAt: new Date().toISOString(),
+        });
+        action = "advanced";
+        passed = true;
+      } else {
+        await resetCandidate(candidatePath, preWaveSha);
+        const receipt = await readReceipt(repoRoot, runId, verifyResult.sha);
+        if (receipt) {
+          await writeVerifyFailureLog(repoRoot, runId, wave, receipt);
+        }
+        const failureHash = receipt ? receiptFailureHash(receipt) : hashText(verifyResult.sha, candidatePath);
+        const applied = applyFailures(
+          tasksJson,
+          runnable.map((task) => ({ taskId: task.id, failureHash })),
+          config
+        );
+        tasksAfter = applied.tasks;
+        await writeTasks(repoRoot, runId, tasksAfter);
+        await writeRunState(repoRoot, runId, {
+          ...state,
+          status: "failed",
+          currentWave: tasksAfter.currentWave,
+          updatedAt: new Date().toISOString(),
+        });
+        if (applied.aborted) {
+          action = "aborted";
+          abortReason = applied.abortReason;
+        }
+      }
+    } else {
+      // A partially integrated candidate is never verified; restore the pre-wave state.
+      await resetCandidate(candidatePath, preWaveSha);
+      const records: FailureRecord[] = failures.map((outcome) => ({
+        taskId: outcome.task.id,
+        failureHash: outcome.failureHash ?? hashText(outcome.reason ?? "unknown", candidatePath),
+      }));
+      const applied = applyFailures(tasksJson, records, config);
+      tasksAfter = applied.tasks;
+      await writeTasks(repoRoot, runId, tasksAfter);
+      await writeRunState(repoRoot, runId, {
+        ...state,
+        status: "failed",
+        currentWave: tasksAfter.currentWave,
+        updatedAt: new Date().toISOString(),
+      });
+      if (applied.aborted) {
+        action = "aborted";
+        abortReason = applied.abortReason;
+      }
+    }
+  } catch (error) {
+    // Keep durable state truthful when an unexpected error escapes (for example a git failure).
+    try {
+      await writeRunState(repoRoot, runId, {
+        ...state,
+        status: "failed",
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      // The original error is more useful than a secondary state-write error.
+    }
+    throw error;
+  } finally {
+    await cleanupWorkers(repoRoot, workerEntries, warnings);
+    await writeExecutionMd(repoRoot, runId, tasksAfter);
+  }
+
+  const taskResults: WaveTaskOutcome[] = runnable.map((task) => {
+    const updated = tasksAfter.tasks.find((candidate) => candidate.id === task.id);
+    const outcome = outcomeById.get(task.id);
+    let status: WaveTaskStatus = "failed";
+    let reason = outcome?.reason;
+    if (updated?.status === "completed") {
+      status = "completed";
+      reason = undefined;
+    } else if (updated?.status === "blocked") {
+      status = "blocked";
+    } else if (verifySummary && !verifySummary.passed) {
+      // Every worker succeeded, but the integrated candidate failed verification.
+      status = "failed";
+    } else if (outcome?.ok) {
+      status = "skipped";
+      reason = "Discarded because another task in this wave failed";
+    }
+    const failureHash =
+      status === "failed" || status === "blocked"
+        ? (outcome?.failureHash ?? updated?.failureHashes[updated.failureHashes.length - 1])
+        : undefined;
+    return {
+      taskId: task.id,
+      status,
+      ...(reason ? { reason } : {}),
+      ...(updated?.commitSha ? { commitSha: updated.commitSha } : {}),
+      ...(failureHash ? { failureHash } : {}),
+    };
+  });
+
+  return {
+    ...baseResult,
+    wave,
+    plan: [],
+    tasks: taskResults,
+    integrated: taskResults.filter((task) => task.status === "completed").map((task) => task.taskId),
+    verify: verifySummary,
+    currentWave: tasksAfter.currentWave,
+    passed,
+    action,
+    ...(abortReason ? { abortReason } : {}),
+    warnings,
+  };
+}
+
+export const waveAction = defineAction({
+  name: "wave",
+  description:
+    "Run one wave: fan out pending tasks to harness workers, integrate successful work, and verify the candidate.",
+  inputSchema: waveInputSchema,
+  handler: (input, ctx) => executeWave(waveInputSchema.parse(input), ctx),
+});

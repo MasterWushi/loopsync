@@ -17,7 +17,7 @@ export interface CommandResult {
   failureHash?: string;
 }
 
-function truncateLoudly(raw: string, fullLogPath: string, maxChars = 4000) {
+export function truncateLoudly(raw: string, fullLogPath: string, maxChars = 4000) {
   if (raw.length <= maxChars) {
     return { truncated: false, excerpt: raw };
   }
