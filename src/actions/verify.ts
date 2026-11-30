@@ -26,6 +26,13 @@ import {
 import { runTier2, redactUrl } from "../verify/tier2.js";
 import { runTier1Check, type CommandResult } from "../verify/tier1.js";
 import {
+  listChangedFiles,
+  planCheck,
+  quickFallbackReason,
+  type FullReason,
+  type VerifyMode,
+} from "../verify/quick.js";
+import {
   logsDir,
   readRunState,
   readTasks,
@@ -88,8 +95,21 @@ export const verifyInputSchema = z
     skipDrift: z.boolean().optional(),
     /** Wave number, recorded on the receipt when verification runs from `wave`. */
     wave: z.number().int().nonnegative().optional(),
+    /**
+     * "quick" runs each check's `quick` command on the changed files when it is safe.
+     * The action defaults to "full", or "quick" inside a worker (LOOPSYNC_WORKER=1).
+     */
+    mode: z.enum(["quick", "full"]).optional(),
   })
   .strict();
+
+/** The verify action's mode: explicit input, else "quick" in a worker process, else "full". */
+export function resolveVerifyMode(
+  mode: VerifyMode | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): VerifyMode {
+  return mode ?? (env.LOOPSYNC_WORKER === "1" ? "quick" : "full");
+}
 
 export interface VerifyResult {
   runId: string;
@@ -242,10 +262,23 @@ export async function runVerify(
     tier1.push(...results);
     requiredResults.push(...results);
   } else {
+    // runVerify itself defaults to full; only the verify action applies the worker default.
+    const mode: VerifyMode = input.mode ?? "full";
+    let changedFiles: string[] = [];
+    let fallback: FullReason | null = null;
+    if (mode === "quick" && detected.checks.some((check) => check.quick)) {
+      changedFiles = await listChangedFiles(cwd, baseSha);
+      fallback = await quickFallbackReason({
+        cwd,
+        changedFiles,
+        fullSuitePatterns: config.verification.quickFullSuitePatterns,
+      });
+    }
     for (const check of detected.checks) {
       let redactions = 0;
-      const result = await runTier1Check(
-        check,
+      const plan = planCheck(check, mode, changedFiles, fallback);
+      const ran = await runTier1Check(
+        { ...check, cmd: plan.cmd },
         cwd,
         logDir,
         config.circuitBreakers.toolOutputMaxChars,
@@ -258,6 +291,12 @@ export async function runVerify(
           },
         }
       );
+      const result: CommandResult = {
+        ...ran,
+        mode: plan.mode,
+        ...(plan.changedFileCount !== undefined ? { changedFileCount: plan.changedFileCount } : {}),
+        ...(plan.fullReason ? { fullReason: plan.fullReason } : {}),
+      };
       await emitRedaction(telemetry, `verify.log.${check.id}`, redactions);
       tier1.push(result);
       if (check.required) {
@@ -285,6 +324,9 @@ export async function runVerify(
       // Tier 1 entries are CommandResults; the receipt type does not list the rerun fields.
       attempts: (result as Partial<CommandResult>).attempts ?? [],
       flaky: (result as Partial<CommandResult>).flaky ?? false,
+      mode: result.mode ?? "full",
+      changedFileCount: result.changedFileCount ?? null,
+      fullReason: result.fullReason ?? null,
     });
   }
   await emitVerifyGuardTrips(telemetry, drift, guard);
@@ -450,6 +492,7 @@ export async function runVerify(
     ...(tier3 ? { tier3 } : {}),
     ...(guard ? { guard } : {}),
     ...(baseSha ? { baseSha } : {}),
+    mode: tier1.some((check) => check.mode === "quick") ? "quick" : "full",
   };
   const writtenReceiptPath = await writeReceipt(repoRoot, effectiveRunId, receipt);
   await emitEvent(telemetry, "receipt.written", { sha, passed });
@@ -481,5 +524,5 @@ export const verifyAction = defineAction({
   description:
     "Run Tier 1 checks, drift and protected-path guards, then write a receipt bound to HEAD.",
   inputSchema: verifyInputSchema,
-  handler: (input, ctx) => runVerify(input, ctx),
+  handler: (input, ctx) => runVerify({ ...input, mode: resolveVerifyMode(input.mode) }, ctx),
 });

@@ -67,6 +67,40 @@ describe("detectProject", () => {
     expect(detected.packageManager).toBe("yarn");
   });
 
+  it("adds a vitest related quick command only for vitest projects", async () => {
+    const vitestPkg = (test: string, dep: "devDependencies" | "dependencies" = "devDependencies") =>
+      JSON.stringify({ name: "fixture", scripts: { test, lint: "eslint ." }, [dep]: { vitest: "^3" } });
+    const quickOf = async () => {
+      const detected = await detectProject(dir);
+      expect(detected.checks.find((check) => check.id === "lint")?.quick).toBeUndefined();
+      return detected.checks.find((check) => check.id === "test")?.quick;
+    };
+
+    await writeFixture(dir, "package.json", vitestPkg("vitest run"));
+    expect(await quickOf()).toBe("npx vitest related --run {changedFiles}");
+    await writeFixture(dir, "package.json", vitestPkg("vitest run --coverage", "dependencies"));
+    expect(await quickOf()).toBe("npx vitest related --run {changedFiles}");
+
+    await writeFixture(dir, "pnpm-lock.yaml", "");
+    expect(await quickOf()).toBe("pnpm exec vitest related --run {changedFiles}");
+
+    // vitest is installed, but the test script does not run it.
+    await writeFixture(dir, "package.json", vitestPkg("jest"));
+    expect(await quickOf()).toBeUndefined();
+    // The test script runs vitest, but vitest is not a dependency.
+    await writeFixture(dir, "package.json", pkgWithScripts);
+    expect(await quickOf()).toBeUndefined();
+  });
+
+  it("uses the package manager's vitest runner for yarn and bun", async () => {
+    const pkg = JSON.stringify({ scripts: { test: "vitest" }, devDependencies: { vitest: "3" } });
+    await writeFixture(dir, "package.json", pkg);
+    await writeFixture(dir, "yarn.lock", "");
+    expect((await detectProject(dir)).checks[0]?.quick).toBe("yarn vitest related --run {changedFiles}");
+    await writeFixture(dir, "bun.lockb", "");
+    expect((await detectProject(dir)).checks[0]?.quick).toBe("bunx vitest related --run {changedFiles}");
+  });
+
   it("detects Python with and without uv", async () => {
     await writeFixture(dir, "pyproject.toml", "[project]\nname = \"x\"\n");
     expect((await detectProject(dir)).ecosystem).toBe("python");

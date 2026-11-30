@@ -121,7 +121,13 @@ loopsync/
     "tier1": [
       { "id": "lint", "cmd": "pnpm lint", "timeoutSec": 120, "required": true },
       { "id": "typecheck", "cmd": "pnpm typecheck", "timeoutSec": 180, "required": true },
-      { "id": "test", "cmd": "pnpm test --run", "timeoutSec": 300, "required": true }
+      {
+        "id": "test",
+        "cmd": "pnpm test --run",
+        "quick": "pnpm exec vitest related --run {changedFiles}",
+        "timeoutSec": 300,
+        "required": true
+      }
     ]
   },
   "circuitBreakers": {
@@ -163,12 +169,23 @@ Config keys for flaky checks and the diff-size warning (schema in `src/adapters/
 | `verification.tier1Retries` | integer 0-3 | `1` | Reruns of a failed Tier 1 check before it counts as failed. A timed-out run is never rerun. `0` keeps the old behavior (one run). |
 | `verification.tier1[].retries` | integer 0-3 | unset | Per-check override of `verification.tier1Retries`. |
 | `guards.diffWarnRatio` | number, > 0 and <= 1 | `0.8` | `verify` adds a warning when the run diff reaches this fraction of `guards.maxDiffLines` or `guards.maxDiffFiles`. |
+| `verification.tier1[].quick` | string | unset | Faster command for quick-mode verify. `{changedFiles}` becomes the changed files as POSIX single-quoted shell arguments. A check without `quick` always runs `cmd`. |
+| `verification.quickFullSuitePatterns` | string[] (globs) | lockfiles, `**/package.json`, `**/tsconfig*.json`, `**/vitest.config.*`, `**/vite.config.*`, `**/jest.config.*`, `loopsync.json`, `loopsync.yaml`, `**/test/setup/**`, `**/pyproject.toml`, `**/Cargo.toml`, `**/go.mod`, `Makefile` | A changed file that matches one of these makes quick-mode checks run their full `cmd`. |
 
 ### Tier 1 retries, ANSI handling, and the diff-size warning
 
 * **Retries.** `runTier1Check` (`src/verify/tier1.ts`) reruns a failed, not timed-out check up to `retries` times (`check.retries`, else `verification.tier1Retries`). The check passes when a rerun passes. The result has `attempts` (one entry per run: `exitCode`, `passed`, `durationMs`, `failureHash`, `fullLogPath` (the redacted, ANSI-free log of that run; a rerun writes `<checkId>-<stamp>-a<n>.log`), and `timedOut` when set) and `flaky: true` when a failed run was followed by a passing run. The `verify.check` event records `attempts` and `flaky`.
 * **No color, no ANSI.** Tier 1 checks run with `NO_COLOR=1` and `FORCE_COLOR=0` (and `CI=true`) in env; `check.env` can override them. `stripAnsi` removes ANSI escape sequences from captured output before redaction, log writing, truncation, excerpt extraction, and failure hashing, so color codes never change a `failureHash`.
 * **Diff-size warning.** `checkDiffGuard` (`src/guards/circuit-breaker.ts`) returns `warnings` when the run diff is at or above `guards.diffWarnRatio` of a size limit but not over it. Each warning names the current and max values. `verify` adds them to its result `warnings`, and `wave` adds the candidate verify warnings to its own `warnings`. The over-limit violation names the run base SHA, says that the limit counts the whole run diff (not only the last change), and tells the user how to continue: land the verified work and start a new run for the rest, or raise `guards.maxDiffLines` / `guards.maxDiffFiles` in `loopsync.json`.
+
+### Quick Tier 1 checks
+
+* **Mode.** `verify` takes an optional `mode: "quick" | "full"`. The action default is `"full"`, or `"quick"` when `LOOPSYNC_WORKER=1` (set for every worker process) and no mode is given. The in-wave candidate verify passes `"quick"`. `land`, the `loops` run-level verify, `init`, and `baseline` always run full checks.
+* **Changed files** (`src/verify/quick.ts`): `git diff --name-only --no-renames <base>` (committed, staged, and unstaged changes against the run `baseSha`, else the verify base fallback) plus `git ls-files --others --exclude-standard` (untracked files), run in the verify cwd. Paths under `.loopsync/` are ignored. The list is deduplicated and sorted.
+* **Per check in quick mode.** A check with `quick` runs it with `{changedFiles}` replaced by the files as POSIX single-quoted arguments (`'` becomes `'\''`). It runs the full `cmd` instead when no files changed, a changed file matches `verification.quickFullSuitePatterns`, a changed path no longer exists in the worktree (deleted), or more than 200 files changed. A check without `quick` always runs `cmd`. Retries, baseline subtraction, and truncation are the same for whichever command runs.
+* **Record.** Each Tier 1 result (and receipt entry) has `mode` (`"quick"` or `"full"`), `changedFileCount` (quick only), and `fullReason` when the full `cmd` ran: `mode-full`, `no-quick`, `no-changes`, `full-suite-pattern`, `deleted-file`, or `too-many-files`. The receipt has a top-level `mode`: `"quick"` when any check ran quick, else `"full"`. A receipt without `mode` counts as full.
+* **Land guarantee.** `land` never lands on quick checks alone. When the passing receipt for HEAD has any quick-mode check and no rebase is needed, `land` runs a full verify with the run `baseSha` first and lands nothing when it fails. After a rebase, the post-rebase verify is always full.
+* **Detection.** `loopsync init` adds `quick` to the Node `test` check only when `vitest` is in `dependencies` or `devDependencies` and the `test` script runs vitest: `npx vitest related --run {changedFiles}` (npm), `pnpm exec vitest ...`, `yarn vitest ...`, or `bunx vitest ...`.
 
 ### Saved worker refs
 
@@ -223,7 +240,7 @@ Other files in the same directory:
 | `transcript.rejected` | `wave`, after a Claude attempt with `telemetry.content: true` | `source`, `sessionId` (or `null`), `path`, `reason`. The real path of the transcript is outside the Claude projects directories, so loopsync did not copy it. The attempt result does not change. |
 | `retry` | `wave` failure handling | `failureHash`, `nextAttempt`, `maxRetries` |
 | `circuit.abort` | `wave` | `reason`: `identical_failure_hash` or `max_retries` (adds `failureHash` or `attempts`, and `maxRetries`), or `deadline` (adds `maxRunWallClockSec`, `taskIds`) |
-| `verify.check` | `verify`, per Tier 1 check | `checkId`, `required`, `durationMs`, `exitCode`, `passed`, `passedWithBaseline`, `failureHash` (or `null`), `attempts` (each run: `exitCode`, `passed`, `durationMs`, `failureHash`, `fullLogPath`), `flaky` |
+| `verify.check` | `verify`, per Tier 1 check | `checkId`, `required`, `durationMs`, `exitCode`, `passed`, `passedWithBaseline`, `failureHash` (or `null`), `attempts` (each run: `exitCode`, `passed`, `durationMs`, `failureHash`, `fullLogPath`), `flaky`, `mode` (`quick` or `full`), `changedFileCount` (or `null`), `fullReason` (or `null`) |
 | `judge.verdict` | `verify`, when Tier 3 runs | `mode`, `model`, `verdict`, `confidence`, `latencyMs`, `estimatedCostUsd`, `criteria` |
 | `receipt.written` | `verify` | `sha`, `passed` |
 | `pr.open` | `pr` | `pr`, `url`, `created`, `branch`, `base`, `sha` |
@@ -635,7 +652,7 @@ Execute these steps in order. After each step, run `npm run typecheck` and `npm 
 
 ### Step 2: Implement Circuit Breakers & Guards (`src/guards/circuit-breaker.ts`)
 1. **3x Identical Failure-Hash Abort:** Given a task's `failureHashes[]` and a new `failureHash`, return `{ abort: true, reason }` if the last 3 hashes match.
-2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified or if `maxDiffFiles` / `maxDiffLines` is exceeded. At `guards.diffWarnRatio` of a limit it returns a warning instead, and the over-limit message tells the user how to continue (see [Tier 1 retries, ANSI handling, and the diff-size warning](#tier-1-retries-ansi-handling-and-the-diff-size-warning)). When `land` rebases the run branch onto a moved base, it computes the new merge base (`git merge-base <target> HEAD` in the worktree), writes it as the run's `baseSha` in `state.json`, and re-verifies with that `baseSha`, so the guard counts only the run's own changes.
+2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified or if `maxDiffFiles` / `maxDiffLines` is exceeded. At `guards.diffWarnRatio` of a limit it returns a warning instead, and the over-limit message tells the user how to continue (see [Tier 1 retries, ANSI handling, and the diff-size warning](#tier-1-retries-ansi-handling-and-the-diff-size-warning)). When `land` rebases the run branch onto a moved base, it computes the new merge base (`git merge-base <target> HEAD` in the worktree), writes it as the run's `baseSha` in `state.json`, and re-verifies (full mode) with that `baseSha`, so the guard counts only the run's own changes. Without a rebase, `land` runs a full verify first when the HEAD receipt has any quick-mode check (see [Quick Tier 1 checks](#quick-tier-1-checks)).
 3. **Secret Redactor:** Compile regexes for common tokens (`ghp_`, `gho_`, `sk-`, `AKIA`, `Bearer ` high-entropy strings) and expose `redactSecrets(text: string): string` used before writing logs, receipts, or `pr-body.md`.
 
 ### Step 3: Implement Worktree & GitHub Lifecycle (`src/git/worktree.ts`, `src/git/github.ts`)

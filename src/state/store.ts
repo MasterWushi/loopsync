@@ -113,6 +113,10 @@ export const tier1ReceiptEntrySchema = z.object({
   fullLogPath: z.string().default(""),
   failureHash: z.string().optional(),
   passedWithBaseline: z.boolean().default(false),
+  /** Absent on old receipts; absent counts as "full". */
+  mode: z.enum(["quick", "full"]).optional(),
+  changedFileCount: z.number().int().nonnegative().optional(),
+  fullReason: z.string().optional(),
 });
 
 export const guardReceiptSchema = z.object({
@@ -178,7 +182,14 @@ export const receiptSchema = z.object({
   tier3: tier3ReceiptSchema.optional(),
   guard: guardReceiptSchema.optional(),
   baseSha: z.string().optional(),
+  /** "quick" when any Tier 1 check ran its quick command; absent on old receipts (full). */
+  mode: z.enum(["quick", "full"]).optional(),
 });
+
+/** True when any Tier 1 check in the receipt ran in quick mode (no `mode` counts as full). */
+export function receiptHasQuickChecks(receipt: Pick<VerificationReceipt, "tier1" | "mode">): boolean {
+  return receipt.mode === "quick" || receipt.tier1.some((check) => check.mode === "quick");
+}
 
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type Task = z.infer<typeof taskSchema>;

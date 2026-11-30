@@ -26,6 +26,12 @@ export interface CommandResult {
   attempts?: CheckAttempt[];
   /** True when a failed run was followed by a passing rerun. */
   flaky?: boolean;
+  /** "quick" when the check's `quick` command ran; "full" when `cmd` ran. Absent means full. */
+  mode?: "quick" | "full";
+  /** Number of changed files passed to the quick command. */
+  changedFileCount?: number;
+  /** Why the full `cmd` ran (for example "no-quick", "deleted-file", "mode-full"). */
+  fullReason?: string;
 }
 
 export interface CheckAttempt {

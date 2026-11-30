@@ -70,7 +70,11 @@ describe("land", () => {
 
   async function setupRun(
     guards?: Record<string, unknown>,
-    options: { base?: "sha"; tasks?: Record<string, TaskStatus> } = {}
+    options: {
+      base?: "sha";
+      tasks?: Record<string, TaskStatus>;
+      tier1?: Array<Record<string, unknown>>;
+    } = {}
   ): Promise<Fixture> {
     const repo = join(dir, "repo");
     await initRepo(repo);
@@ -83,7 +87,7 @@ describe("land", () => {
       JSON.stringify({
         ...(guards ? { guards } : {}),
         verification: {
-          tier1: [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
+          tier1: options.tier1 ?? [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
         },
       })
     );
@@ -103,6 +107,62 @@ describe("land", () => {
       baseSha: started.baseSha,
     };
   }
+
+  function quickTier1(): Array<Record<string, unknown>> {
+    const log = join(dir, "full-runs.log");
+    const failFlag = join(dir, "fail-full");
+    return [
+      {
+        id: "unit",
+        cmd: `echo full >> '${log}' && test ! -e '${failFlag}'`,
+        quick: "true {changedFiles}",
+        retries: 0,
+        timeoutSec: 10,
+        required: true,
+      },
+    ];
+  }
+
+  async function fullRunCount(): Promise<number> {
+    try {
+      return (await readFile(join(dir, "full-runs.log"), "utf8")).split("\n").filter(Boolean).length;
+    } catch {
+      return 0;
+    }
+  }
+
+  it("runs a full verify before landing when the HEAD receipt has quick checks", async () => {
+    const { repo, runId, worktreePath } = await setupRun(undefined, { tier1: quickTier1() });
+    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
+    const quick = await verifyAction.handler({ runId, mode: "quick" }, { repoRoot: repo });
+    expect(quick.passed).toBe(true);
+    expect(quick.tier1[0]).toMatchObject({ mode: "quick", changedFileCount: 1 });
+    expect(await fullRunCount()).toBe(0);
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(await fullRunCount()).toBe(1);
+    expect(result).toMatchObject({ landedSha: runSha, rebased: false });
+    expect(result.verify).toMatchObject({ passed: true, sha: runSha });
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(runSha);
+  });
+
+  it("lands nothing when the full verify after a quick receipt fails", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun(undefined, {
+      tier1: quickTier1(),
+    });
+    await commitWork(worktreePath, "feature.txt", "feature\n");
+    const quick = await verifyAction.handler({ runId, mode: "quick" }, { repoRoot: repo });
+    expect(quick.passed).toBe(true);
+    await writeFile(join(dir, "fail-full"), "1\n");
+
+    await expect(
+      landAction.handler({ runId, review: REVIEW }, { repoRoot: repo })
+    ).rejects.toThrow(/Full verification failed.*nothing was landed/);
+    expect(await fullRunCount()).toBe(1);
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(baseSha);
+    expect((await readRunState(repo, runId)).status).not.toBe("landed");
+  });
 
   it("fast-forwards the base branch checked out in the main checkout", async () => {
     const { repo, runId, worktreePath } = await setupRun();

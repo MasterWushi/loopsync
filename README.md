@@ -198,6 +198,18 @@ The Tier 1 runner (checks and setup commands) runs each command non-interactivel
 closed and `CI=true` is set, so watch modes and prompts cannot hang. A check can override this
 with an `env` map, for example `{ "id": "test", "cmd": "npm test", "env": { "CI": "false" } }`.
 
+A check can also set `quick`, a faster command for worker attempts, for example
+`"quick": "npx vitest related --run {changedFiles}"`. `{changedFiles}` becomes the files changed
+against the run base (committed, working-tree, and untracked), each single-quoted for the shell.
+`verify` runs quick commands inside workers (`LOOPSYNC_WORKER=1`) and in the in-wave candidate
+verify; elsewhere the default is full, and `verify` takes `mode: "quick" | "full"`. The full `cmd`
+runs instead when nothing changed, a changed file matches `verification.quickFullSuitePatterns`
+(lockfiles, `package.json`, tsconfig and test-runner configs, `loopsync.json`, and similar), a
+changed file was deleted, or more than 200 files changed. Results and receipts record `mode`,
+`changedFileCount`, and `fullReason`. `land` never lands on quick checks alone: when the HEAD
+receipt has a quick check, it runs a full verify first and lands nothing if it fails. `loopsync
+init` adds a `vitest related` quick command to the `test` check of vitest projects.
+
 ## Configuration
 
 `loopsync.json` or `loopsync.yaml` at the repo root overrides detection and guards. For example:

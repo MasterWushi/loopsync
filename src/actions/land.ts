@@ -14,6 +14,7 @@ import {
   findPassingReceipt,
   readRunState,
   readTasks,
+  receiptHasQuickChecks,
   writeRunState,
   type RunState,
   type TasksJson,
@@ -264,12 +265,25 @@ export const landAction = defineAction({
         updatedAt: new Date().toISOString(),
       });
 
-      const verified = await runVerify({ runId, baseSha: mergeBase }, { repoRoot });
+      const verified = await runVerify({ runId, baseSha: mergeBase, mode: "full" }, { repoRoot });
       verify = { passed: verified.passed, sha: verified.sha, receiptPath: verified.receiptPath };
       if (!verified.passed) {
         throw new LandGateError(
           `Verification failed after rebasing ${runBranch} onto ${target} ` +
             `(receipt ${verified.receiptPath}); nothing was landed.`
+        );
+      }
+    } else if (receiptHasQuickChecks(receipt)) {
+      // Quick checks never land alone. (After a rebase, the full verify above covers this.)
+      const verified = await runVerify(
+        { runId, ...(state.baseSha ? { baseSha: state.baseSha } : {}), mode: "full" },
+        { repoRoot }
+      );
+      verify = { passed: verified.passed, sha: verified.sha, receiptPath: verified.receiptPath };
+      if (!verified.passed) {
+        throw new LandGateError(
+          `Full verification failed for ${runBranch} (the HEAD receipt had quick checks only; ` +
+            `receipt ${verified.receiptPath}); nothing was landed.`
         );
       }
     }

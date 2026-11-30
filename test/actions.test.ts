@@ -186,6 +186,97 @@ describe("actions", () => {
     });
   });
 
+  async function setupQuickRepo(): Promise<string> {
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({
+        verification: {
+          tier1: [
+            {
+              id: "unit",
+              cmd: "echo FULL-RUN",
+              quick: "printf 'QUICK:%s\\n' {changedFiles}",
+              timeoutSec: 10,
+              required: true,
+            },
+            { id: "lint", cmd: "true", timeoutSec: 10, required: true },
+          ],
+        },
+      })
+    );
+    await initRepo(dir);
+    await git(dir, ["add", "-A"]);
+    await gitCommit(dir, "base");
+    const baseSha = (await git(dir, ["rev-parse", "HEAD"])).trim();
+    await writeFixture(dir, "src/a.ts", "a\n");
+    await git(dir, ["add", "-A"]);
+    await gitCommit(dir, "a");
+    return baseSha;
+  }
+
+  it("records quick mode on results, the receipt, and verify.check telemetry", async () => {
+    const baseSha = await setupQuickRepo();
+    await writeFixture(dir, "it's here.txt", "untracked\n");
+
+    const result = await verifyAction.handler(
+      { baseSha, skipDrift: true, mode: "quick" },
+      { repoRoot: dir }
+    );
+    expect(result.passed).toBe(true);
+    expect(result.tier1[0]).toMatchObject({ id: "unit", mode: "quick", changedFileCount: 2 });
+    expect(result.tier1[0]?.excerpt).toContain("QUICK:it's here.txt");
+    expect(result.tier1[0]?.excerpt).toContain("QUICK:src/a.ts");
+    expect(result.tier1[1]).toMatchObject({ id: "lint", mode: "full", fullReason: "no-quick" });
+    const receipt = await readReceipt(dir, "adhoc", result.sha);
+    expect(receipt?.mode).toBe("quick");
+    expect(receipt?.tier1[0]).toMatchObject({ mode: "quick", changedFileCount: 2 });
+
+    await flushTelemetry();
+    const events = (await readFile(telemetryStreamPath(dir, "adhoc", "events"), "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((event) => event.kind === "verify.check");
+    expect(events[0]).toMatchObject({
+      checkId: "unit",
+      mode: "quick",
+      changedFileCount: 2,
+      fullReason: null,
+    });
+    expect(events[1]).toMatchObject({
+      checkId: "lint",
+      mode: "full",
+      changedFileCount: null,
+      fullReason: "no-quick",
+    });
+  });
+
+  it("defaults verify to full, and to quick when LOOPSYNC_WORKER=1", async () => {
+    const baseSha = await setupQuickRepo();
+    const saved = process.env.LOOPSYNC_WORKER;
+    try {
+      delete process.env.LOOPSYNC_WORKER;
+      const full = await verifyAction.handler({ baseSha, skipDrift: true }, { repoRoot: dir });
+      expect(full.tier1[0]).toMatchObject({ mode: "full", fullReason: "mode-full" });
+      expect(full.tier1[0]?.excerpt).toContain("FULL-RUN");
+      expect((await readReceipt(dir, "adhoc", full.sha))?.mode).toBe("full");
+
+      process.env.LOOPSYNC_WORKER = "1";
+      const quick = await verifyAction.handler({ baseSha, skipDrift: true }, { repoRoot: dir });
+      expect(quick.tier1[0]).toMatchObject({ mode: "quick", changedFileCount: 1 });
+
+      const explicit = await verifyAction.handler(
+        { baseSha, skipDrift: true, mode: "full" },
+        { repoRoot: dir }
+      );
+      expect(explicit.tier1[0]).toMatchObject({ mode: "full", fullReason: "mode-full" });
+    } finally {
+      if (saved === undefined) delete process.env.LOOPSYNC_WORKER;
+      else process.env.LOOPSYNC_WORKER = saved;
+    }
+  });
+
   it("starts a run from an issue with an isolated worktree", async () => {
     const origin = join(dir, "origin.git");
     await git(dir, ["init", "--bare", origin]);

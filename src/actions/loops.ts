@@ -543,7 +543,10 @@ export async function executeLoops(
         break;
       }
 
-      const verified = await runVerify({ runId }, { repoRoot, cwd: started.worktreePath });
+      const verified = await runVerify(
+        { runId, mode: "full" },
+        { repoRoot, cwd: started.worktreePath }
+      );
       if (!verified.passed) {
         results.push(
           issueResult(issue, "failed", { runId, reason: "verification failed after the final wave" })

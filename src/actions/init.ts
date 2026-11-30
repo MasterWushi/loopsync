@@ -636,7 +636,9 @@ export const initAction = defineAction({
       result.probe = await probeAction.handler({}, stepCtx);
       // The bootstrap commit adds loopsync.json, a protected path. Exempt only the exact
       // files this run wrote; any other protected change still fails the guard.
-      result.verify = await runVerify({}, stepCtx, { exemptProtectedPaths: writtenPaths });
+      result.verify = await runVerify({ mode: "full" }, stepCtx, {
+        exemptProtectedPaths: writtenPaths,
+      });
       result.passed = result.verify.passed;
     }
     result.markdown = renderInitSummary(result);

@@ -12,6 +12,11 @@ export const tier1CheckSchema = z.object({
   env: z.record(z.string()).optional(),
   /** Reruns of a failed (non-timeout) run; overrides `verification.tier1Retries`. */
   retries: z.number().int().min(0).max(3).optional(),
+  /**
+   * Faster command for worker-attempt (quick) verify. `{changedFiles}` becomes the changed
+   * files as POSIX single-quoted shell arguments. The full `cmd` runs when quick is not safe.
+   */
+  quick: z.string().min(1).optional(),
 });
 
 export type Tier1Check = z.infer<typeof tier1CheckSchema>;
@@ -166,6 +171,30 @@ export const DEFAULT_LOCKFILES = [
   "uv.lock",
 ] as const;
 
+/** Changed files that make a quick Tier 1 check run its full `cmd` instead. */
+export const DEFAULT_QUICK_FULL_SUITE_PATTERNS = [
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
+  "**/yarn.lock",
+  "**/bun.lockb",
+  "**/Cargo.lock",
+  "**/uv.lock",
+  "**/poetry.lock",
+  "**/go.sum",
+  "**/package.json",
+  "**/tsconfig*.json",
+  "**/vitest.config.*",
+  "**/vite.config.*",
+  "**/jest.config.*",
+  "loopsync.json",
+  "loopsync.yaml",
+  "**/test/setup/**",
+  "**/pyproject.toml",
+  "**/Cargo.toml",
+  "**/go.mod",
+  "Makefile",
+] as const;
+
 export const loopsyncConfigSchema = z.object({
   $schema: z.string().optional(),
   version: z.number().int().positive().default(1),
@@ -193,6 +222,10 @@ export const loopsyncConfigSchema = z.object({
       tier1: z.array(tier1CheckSchema).default([]),
       /** Reruns of a failed (non-timeout) Tier 1 check before it counts as failed. */
       tier1Retries: z.number().int().min(0).max(3).default(1),
+      /** Globs; a matching changed file makes quick-mode checks run their full `cmd`. */
+      quickFullSuitePatterns: z
+        .array(z.string().min(1))
+        .default([...DEFAULT_QUICK_FULL_SUITE_PATTERNS]),
       tier2: tier2ConfigSchema.default({}),
       tier3: tier3ConfigSchema.default({}),
       extractor: extractorConfigSchema.default({}),
@@ -313,6 +346,20 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
           ? "yarn"
           : "npm run";
 
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    const usesVitest =
+      Object.prototype.hasOwnProperty.call(deps, "vitest") &&
+      typeof scripts.test === "string" &&
+      /\bvitest\b/.test(scripts.test);
+    const vitestRunner =
+      pm === "pnpm"
+        ? "pnpm exec vitest"
+        : pm === "yarn"
+          ? "yarn vitest"
+          : pm === "bun"
+            ? "bunx vitest"
+            : "npx vitest";
+
     const checks: Tier1Check[] = [];
     for (const [id, scriptName] of [
       ["format", "format:check"],
@@ -322,7 +369,15 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
       ["build", "build"],
     ] as const) {
       if (scripts[scriptName]) {
-        checks.push({ id, cmd: `${pm} ${scriptName}`, timeoutSec: 180, required: true });
+        checks.push({
+          id,
+          cmd: `${pm} ${scriptName}`,
+          timeoutSec: 180,
+          required: true,
+          ...(id === "test" && usesVitest
+            ? { quick: `${vitestRunner} related --run {changedFiles}` }
+            : {}),
+        });
       }
     }
     return {

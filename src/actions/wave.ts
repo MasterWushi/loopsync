@@ -1531,7 +1531,10 @@ export async function executeWave(
     if (failures.length === 0) {
       let verifyResult: VerifyResult;
       try {
-        verifyResult = await runVerify({ runId, wave }, { repoRoot, cwd: candidatePath });
+        verifyResult = await runVerify(
+          { runId, wave, mode: "quick" },
+          { repoRoot, cwd: candidatePath }
+        );
       } catch (error) {
         await resetCandidate(candidatePath, preWaveSha);
         await writeRunState(repoRoot, runId, {
