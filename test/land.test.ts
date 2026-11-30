@@ -40,7 +40,7 @@ describe("land", () => {
     await removeTempDir(dir);
   });
 
-  async function setupRun(): Promise<Fixture> {
+  async function setupRun(guards?: Record<string, unknown>): Promise<Fixture> {
     const repo = join(dir, "repo");
     await initRepo(repo);
     await git(repo, ["config", "user.name", "loopsync-test"]);
@@ -50,6 +50,7 @@ describe("land", () => {
       repo,
       "loopsync.json",
       JSON.stringify({
+        ...(guards ? { guards } : {}),
         verification: {
           tier1: [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
         },
@@ -209,6 +210,30 @@ describe("land", () => {
     expect(await readFile(join(repo, "main.txt"), "utf8")).toBe("main\n");
     expect(await readFile(join(repo, "run.txt"), "utf8")).toBe("run\n");
     expect((await readRunState(repo, runId)).status).toBe("landed");
+  });
+
+  it("guards only the run's own changes after rebasing onto a moved base", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun({ maxDiffFiles: 2 });
+    await commitWork(worktreePath, "run.txt", "run\n");
+    await verifyAction.handler({ runId }, { repoRoot: repo });
+    for (let index = 0; index < 5; index += 1) {
+      await writeFixture(repo, `other/file-${index}.txt`, `other ${index}\n`);
+    }
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "another run lands on main");
+    const movedMain = (await git(repo, ["rev-parse", "main"])).trim();
+
+    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
+
+    expect(result.rebased).toBe(true);
+    expect(result.verify?.passed).toBe(true);
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(result.landedSha);
+    expect((await git(repo, ["rev-parse", `${result.landedSha}~1`])).trim()).toBe(movedMain);
+    expect(await readFile(join(repo, "run.txt"), "utf8")).toBe("run\n");
+    const state = await readRunState(repo, runId);
+    expect(state.status).toBe("landed");
+    expect(state.baseSha).toBe(movedMain);
+    expect(state.baseSha).not.toBe(baseSha);
   });
 
   it("aborts a conflicting rebase and lands nothing", async () => {

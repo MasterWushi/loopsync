@@ -206,7 +206,17 @@ export const landAction = defineAction({
       }
       rebased = true;
 
-      const verified = await runVerify({ runId }, { repoRoot });
+      // The old baseSha would count changes that landed on the base from other runs
+      // against this run's diff guard. Use the new merge base and keep it in state.
+      const mergeBase = (await gitOutput(worktreePath, ["merge-base", target, "HEAD"])).trim();
+      const rebasedState = await readRunState(repoRoot, runId);
+      await writeRunState(repoRoot, runId, {
+        ...rebasedState,
+        baseSha: mergeBase,
+        updatedAt: new Date().toISOString(),
+      });
+
+      const verified = await runVerify({ runId, baseSha: mergeBase }, { repoRoot });
       verify = { passed: verified.passed, sha: verified.sha, receiptPath: verified.receiptPath };
       if (!verified.passed) {
         throw new LandGateError(
