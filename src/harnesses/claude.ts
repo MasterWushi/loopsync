@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +24,8 @@ export interface ClaudeMcpConfigOptions {
   mcpCommand?: string;
   mcpArgs?: string[];
   directory?: string;
+  /** Additional MCP servers selected by tool pruning. `loopsync` always wins. */
+  extraServers?: Record<string, Record<string, unknown>>;
 }
 
 export interface ClaudeMcpConfig {
@@ -67,14 +69,22 @@ export const CLAUDE_WORKER_ALLOWED_TOOLS = [
   ...CORE_LOOPSYNC_TOOLS,
 ] as const;
 
-/** Write a temporary MCP config that points Claude Code at the loopsync stdio server. */
+/**
+ * Write a temporary MCP config that points Claude Code at the loopsync stdio server
+ * plus the MCP servers of the pruned custom tools. The file is private (0600) because
+ * server definitions may carry env values.
+ */
 export async function writeClaudeMcpConfig(
   options: ClaudeMcpConfigOptions = {}
 ): Promise<ClaudeMcpConfig> {
   const directory = options.directory ?? (await mkdtemp(join(tmpdir(), "loopsync-mcp-")));
+  await mkdir(directory, { recursive: true });
   const path = join(directory, "loopsync-mcp.json");
+  const extra = { ...(options.extraServers ?? {}) };
+  delete extra.loopsync;
   const config = {
     mcpServers: {
+      ...extra,
       loopsync: {
         ...(options.mcpCommand
           ? { command: options.mcpCommand, args: options.mcpArgs ?? [] }
@@ -82,7 +92,8 @@ export async function writeClaudeMcpConfig(
       },
     },
   };
-  await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  await chmod(path, 0o600);
   return { path, directory };
 }
 
@@ -180,7 +191,10 @@ export const claudeHarness: Harness = {
   buildArgv: buildClaudeHarnessArgv,
   async launch(options) {
     await mkdir(options.mcpConfigDir, { recursive: true });
-    await writeClaudeMcpConfig({ directory: options.mcpConfigDir });
+    await writeClaudeMcpConfig({
+      directory: options.mcpConfigDir,
+      ...(options.extraMcpServers ? { extraServers: options.extraMcpServers } : {}),
+    });
     return launchHarness(buildClaudeHarnessArgv(options), options);
   },
 };

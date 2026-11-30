@@ -88,9 +88,11 @@ with the command id, exit code, and log path.
 ```
 
 `harness.inheritUserSettings` defaults to `false`: headless workers load only loopsync's MCP
-server, not your personal CLI settings, MCP servers, hooks, plugins, output styles, or global
-instruction files. Set it to `true` to let workers inherit them. See
-[`docs/V1_DESIGN.md`](docs/V1_DESIGN.md) section 10 for the per-harness flags and remaining gaps.
+server plus the MCP servers of the tools selected by `harness.toolPruning` (from
+`harness.toolPruning.mcpServers` or the repo's `.mcp.json`), not your personal CLI settings, MCP
+servers, hooks, plugins, output styles, or global instruction files. Set it to `true` to let workers
+inherit them. See [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md) section 10 for the per-harness flags and
+remaining gaps.
 
 ## V2 verification
 
@@ -102,7 +104,7 @@ All V2 sections in `loopsync.json` are optional and disabled by default:
 | `verification.tier2` | Preview server + `playwright-cli` captures (`previewCmd`, `readyUrl`, `routes`, `capture`) |
 | `verification.tier3` | OpenAI-compatible evidence judge (`baseUrl`, `model`, `apiKeyEnv`, `mode: shadow\|gated`) |
 | `verification.extractor` | System 1 failure extraction for logs over `toolOutputMaxChars` |
-| `harness.toolPruning` | Router that selects relevant `customTools` for each worker when there are more than `threshold` |
+| `harness.toolPruning` | Router that selects relevant `customTools` for each worker when there are more than `threshold`; selected servers come from `mcpServers` or `.mcp.json` |
 
 Tier 3 runs in `shadow` mode by default: it logs to `.loopsync/judge-eval.jsonl` and never blocks.
 It can never pass a failing Tier 1 check.

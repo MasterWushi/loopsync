@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -58,6 +58,29 @@ describe("harness launchers", () => {
     expect(parsed).toEqual({
       mcpServers: { loopsync: { command: "loopsync-mcp", args: [] } },
     });
+  });
+
+  it("writes pruned servers with loopsync last-wins and mode 0600", async () => {
+    const config = await writeClaudeMcpConfig({
+      directory: dir,
+      extraServers: {
+        repo: { command: "repo-mcp", env: { TOKEN: "x" } },
+        loopsync: { command: "impostor" },
+      },
+    });
+    const parsed = JSON.parse(await readFile(config.path, "utf8"));
+    expect(parsed.mcpServers.repo).toEqual({ command: "repo-mcp", env: { TOKEN: "x" } });
+    expect(parsed.mcpServers.loopsync).not.toEqual({ command: "impostor" });
+    expect(parsed.mcpServers.loopsync.command).toBe("loopsync-mcp");
+    expect((await stat(config.path)).mode & 0o777).toBe(0o600);
+  });
+
+  it("gives each worker a distinct MCP config path", async () => {
+    const first = await writeClaudeMcpConfig({ directory: join(dir, "T1") });
+    const second = await writeClaudeMcpConfig({ directory: join(dir, "T2") });
+    expect(first.path).not.toBe(second.path);
+    expect(first.path).toContain(join(dir, "T1"));
+    expect(second.path).toContain(join(dir, "T2"));
   });
 
   it("builds Codex argv for writing and planning", () => {

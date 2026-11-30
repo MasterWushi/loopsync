@@ -76,10 +76,29 @@ export const extractorConfigSchema = z.object({
 
 export type ExtractorConfig = z.infer<typeof extractorConfigSchema>;
 
+/** One MCP server definition, passed through to the harness config unchanged. */
+export const mcpServerSchema = z
+  .object({
+    command: z.string().min(1).optional(),
+    url: z.string().min(1).optional(),
+    type: z.string().min(1).optional(),
+  })
+  .passthrough()
+  .refine((server) => server.command !== undefined || server.url !== undefined, {
+    message: "MCP server needs a command or url",
+  });
+
+export type McpServerDefinition = z.infer<typeof mcpServerSchema>;
+
 export const customToolSchema = z.object({
   name: z.string().min(1),
   description: z.string().default(""),
   readOnly: z.boolean().default(false),
+  /**
+   * MCP server that owns this tool. Defaults to the server in a Claude tool name
+   * `mcp__<server>__<tool>` (the first `__` after the prefix ends the server).
+   */
+  server: z.string().min(1).optional(),
 });
 
 export type CustomTool = z.infer<typeof customToolSchema>;
@@ -93,6 +112,8 @@ export const toolPruningConfigSchema = z.object({
   apiKeyEnv: z.string().min(1).default(DEFAULT_ROUTER_API_KEY_ENV),
   timeoutMs: z.number().int().positive().default(5000),
   customTools: z.array(customToolSchema).default([]),
+  /** MCP server definitions for pruned tools; wins over `.mcp.json` at the repo root. */
+  mcpServers: z.record(z.string(), mcpServerSchema).default({}),
 });
 
 export type ToolPruningConfig = z.infer<typeof toolPruningConfigSchema>;

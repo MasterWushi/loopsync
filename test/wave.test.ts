@@ -431,6 +431,12 @@ describe("wave action", () => {
     expect(result.plan[0]?.worktreePath).toContain("run1--T1");
     expect(result.plan[0]?.branch).toBe("loopsync/run1--T1");
     expect(result.plan[0]?.argv.args).toContain("-p");
+    const configPath = (args: string[]) => args[args.indexOf("--mcp-config") + 1];
+    expect(configPath(result.plan[0]!.argv.args)).toContain("T1");
+    expect(configPath(result.plan[1]!.argv.args)).toContain("T2");
+    expect(configPath(result.plan[0]!.argv.args)).not.toBe(
+      configPath(result.plan[1]!.argv.args)
+    );
 
     expect(await readFile(tasksPath, "utf8")).toBe(tasksBefore);
     expect(await readFile(statePath, "utf8")).toBe(stateBefore);

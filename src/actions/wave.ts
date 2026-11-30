@@ -114,6 +114,8 @@ interface WorkerOutcome {
   reason?: string;
   failureHash?: string;
   excerpt?: string;
+  /** Non-fatal notes, for example from tool pruning. */
+  warnings?: string[];
 }
 
 interface FailureRecord {
@@ -416,6 +418,7 @@ async function launchWorker(
     task: { id: entry.task.id, title: entry.task.title },
     phase: "work",
     config: options.config.harness.toolPruning,
+    cwd: entry.worktreePath,
   });
   try {
     result = await getHarness(options.harness).launch({
@@ -429,6 +432,7 @@ async function launchWorker(
       logPath: entry.logPath,
       inheritUserSettings: options.config.harness.inheritUserSettings,
       extraAllowedTools: pruned.tools,
+      extraMcpServers: pruned.servers,
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
@@ -439,9 +443,16 @@ async function launchWorker(
       commits: [],
       reason,
       failureHash: hashText(reason, entry.worktreePath),
+      warnings: pruned.warnings,
     };
   }
-  return inspectWorker(entry, result, options);
+  const outcome = await inspectWorker(entry, result, options);
+  return pruned.warnings.length ? { ...outcome, warnings: pruned.warnings } : outcome;
+}
+
+/** Per-worker MCP config directory; the task id is reduced to a safe single path segment. */
+function workerMcpConfigDir(mcpConfigDir: string, taskId: string): string {
+  return join(mcpConfigDir, taskId.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_"));
 }
 
 /** Launch at most `maxWorkers` workers in parallel, with a stagger between starts. */
@@ -793,6 +804,7 @@ export async function executeWave(
         task: { id: entry.task.id, title: entry.task.title },
         phase: "work",
         config: config.harness.toolPruning,
+        cwd: repoRoot,
       });
       const argv = harness.buildArgv({
         cwd: entry.worktreePath,
@@ -801,10 +813,11 @@ export async function executeWave(
         maxTurns: tasksJson.budget.maxTurnsPerTask,
         maxBudgetUsd: tasksJson.budget.maxRunUsd,
         timeoutSec,
-        mcpConfigDir,
+        mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
         logPath: entry.logPath,
         inheritUserSettings: config.harness.inheritUserSettings,
         extraAllowedTools: pruned.tools,
+        extraMcpServers: pruned.servers,
       });
       plan.push({
         taskId: entry.task.id,
@@ -892,7 +905,7 @@ export async function executeWave(
         timeoutSec,
         config,
         budget: tasksJson.budget,
-        mcpConfigDir,
+        mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
       })
     );
@@ -919,6 +932,11 @@ export async function executeWave(
 
     // Workers share the linked dependency directory, so a lockfile change can make it stale.
     for (const outcome of finalOutcomes) {
+      for (const warning of outcome.warnings ?? []) {
+        if (!warnings.includes(warning)) {
+          warnings.push(warning);
+        }
+      }
       for (const changedPath of outcome.changedPaths ?? []) {
         if (!matchesGlob(changedPath, config.guards.lockfiles)) {
           continue;

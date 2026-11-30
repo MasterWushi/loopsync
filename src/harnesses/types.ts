@@ -27,6 +27,11 @@ export interface HarnessLaunchOptions {
    * append them; harnesses without one ignore the field.
    */
   extraAllowedTools?: readonly string[];
+  /**
+   * MCP server definitions for `extraAllowedTools`, keyed by server name. Only the
+   * Claude harness writes them into its temporary MCP config; others ignore the field.
+   */
+  extraMcpServers?: Record<string, Record<string, unknown>>;
 }
 
 export interface HarnessResult {
