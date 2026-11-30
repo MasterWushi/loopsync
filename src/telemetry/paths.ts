@@ -20,6 +20,11 @@ export function telemetryRoot(repoRoot: string): string {
   return join(repoRoot, ".loopsync", "telemetry");
 }
 
+/** Per-repo random salt (32 bytes, mode 0600) for hashing identity attributes. */
+export function telemetryIdentitySaltPath(repoRoot: string): string {
+  return join(telemetryRoot(repoRoot), "identity-salt");
+}
+
 export function telemetryDirectory(repoRoot: string, runId: string): string {
   return join(telemetryRoot(repoRoot), assertSafeRunId(runId));
 }

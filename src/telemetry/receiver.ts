@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { hashOtlpIdentity, loadIdentitySalt } from "./identity.js";
 import {
   appendTelemetry,
   childTelemetryContext,
@@ -31,9 +32,12 @@ export interface TelemetryExportTarget {
 export interface TelemetryReceiverOptions {
   /** Run context (repoRoot, runId, wave). Task and attempt come from each request. */
   readonly ctx: TelemetryContext;
-  /** `telemetry.content`: keep full hook payloads. */
+  /** `telemetry.content`: keep full hook payloads and raw identity attributes in otel.jsonl. */
   readonly content?: boolean;
-  /** `telemetry.export`: forward raw OTLP bodies when `endpoint` is set. */
+  /**
+   * `telemetry.export`: forward OTLP bodies when `endpoint` is set. Identity attributes are
+   * always hashed; a body without them is forwarded byte for byte.
+   */
   readonly export?: TelemetryExportTarget | null;
   /** Token for tests; a random one is made when absent. */
   readonly token?: string;
@@ -422,6 +426,7 @@ export async function startTelemetryReceiver(
   const endpoint = options.export?.endpoint?.replace(/\/+$/, "");
   const exportHeaders = options.export?.headers ?? {};
   const host = options.host ?? "127.0.0.1";
+  const identitySalt = await loadIdentitySalt(options.ctx.repoRoot);
 
   const pending = new Set<Promise<unknown>>();
   const seen = new Map<string, Map<string, SeenTranscript>>();
@@ -455,10 +460,13 @@ export async function startTelemetryReceiver(
 
   const handleOtlp = async (signal: OtlpSignal, raw: Buffer, res: ServerResponse): Promise<void> => {
     const body = parseJson(raw);
-    const writes = flattenOtlp(signal, body).map((record) =>
+    // Identity attributes are always hashed in the export body; local records keep them raw
+    // only with `telemetry.content`.
+    const hashed = hashOtlpIdentity(identitySalt, body);
+    const writes = flattenOtlp(signal, content ? body : hashed).map((record) =>
       appendTelemetry(childTelemetryContext(options.ctx, record.identity), "otel", record.kind, record.fields)
     );
-    forward(signal, raw);
+    forward(signal, hashed === body ? raw : Buffer.from(JSON.stringify(hashed)));
     await Promise.all(writes);
     send(res, 200, "{}");
   };

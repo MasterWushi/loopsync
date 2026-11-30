@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushTelemetry, telemetryStreamPath } from "../src/telemetry/index.js";
+import { telemetryIdentitySaltPath } from "../src/telemetry/paths.js";
 import {
   startTelemetryReceiver,
   TELEMETRY_RECEIVER_BODY_TIMEOUT_MS,
@@ -301,6 +302,139 @@ describe("telemetry receiver", () => {
     expect(target.requests[0]?.headers.authorization).toBe("Bearer x");
     expect(target.requests[0]?.headers["x-loopsync-token"]).toBeUndefined();
     expect(r.exportErrors()).toBe(0);
+  });
+
+  describe("identity attributes", () => {
+    const EMAIL = "person@example.com";
+    const UUID = "0b5e1c2a-1111-2222-3333-444455556666";
+    const ORG = "org-7f3a9c";
+    const kv = (key: string, value: string) => ({ key, value: { stringValue: value } });
+    const identityAttrs = () => [
+      kv("user.email", EMAIL),
+      kv("user.account_uuid", UUID),
+      kv("organization.id", ORG),
+      kv("user.id", "user-abc"),
+    ];
+    const metricsBody = () =>
+      JSON.stringify({
+        resourceMetrics: [
+          {
+            resource: { attributes: [kv("loopsync.task_id", "T1"), ...identityAttrs()] },
+            scopeMetrics: [
+              {
+                metrics: [
+                  {
+                    name: "claude_code.cost.usage",
+                    sum: { dataPoints: [{ asDouble: 0.1, attributes: [kv("model", "m"), ...identityAttrs()] }] },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    const logsBody = () =>
+      JSON.stringify({
+        resourceLogs: [
+          {
+            resource: { attributes: identityAttrs() },
+            scopeLogs: [{ logRecords: [{ body: { stringValue: "x" }, attributes: identityAttrs() }] }],
+          },
+        ],
+      });
+    const tracesBody = () =>
+      JSON.stringify({
+        resourceSpans: [
+          {
+            resource: { attributes: identityAttrs() },
+            scopeSpans: [{ spans: [{ name: "s", attributes: identityAttrs() }] }],
+          },
+        ],
+      });
+    const HASH = /^hmac-sha256:[0-9a-f]{16}$/;
+
+    async function sendAll(content: boolean) {
+      const target = await startExportTarget();
+      servers.push(target.server);
+      const r = await start({ content, export: { endpoint: target.url } });
+      expect((await post(r, "/v1/metrics", metricsBody())).status).toBe(200);
+      expect((await post(r, "/v1/logs", logsBody())).status).toBe(200);
+      expect((await post(r, "/v1/traces", tracesBody())).status).toBe(200);
+      await r.flush();
+      const otelRaw = await readFile(stream("otel"), "utf8");
+      return { target, otelRaw, records: await readLines(stream("otel")) };
+    }
+
+    function expectForwardedHashed(requests: Captured[]): void {
+      expect(requests).toHaveLength(3);
+      const hashes = new Set<string>();
+      for (const request of requests) {
+        expect(request.body).not.toContain(EMAIL);
+        expect(request.body).not.toContain(UUID);
+        expect(request.body).not.toContain(ORG);
+        expect(request.body).not.toContain("user-abc");
+        for (const match of request.body.matchAll(/"key":"user\.email","value":\{"stringValue":"([^"]+)"\}/g)) {
+          expect(match[1]).toMatch(HASH);
+          hashes.add(match[1] as string);
+        }
+      }
+      expect(hashes.size).toBe(1);
+      // Other attributes are unchanged.
+      expect(requests[0]?.body).toContain(JSON.stringify(kv("model", "m")));
+      expect(requests[0]?.body).toContain(JSON.stringify(kv("loopsync.task_id", "T1")));
+    }
+
+    it("hashes identity values in otel.jsonl and the export body when content is off", async () => {
+      const { target, otelRaw, records } = await sendAll(false);
+      for (const secret of [EMAIL, UUID, ORG, "user-abc"]) expect(otelRaw).not.toContain(secret);
+      expect(records).toHaveLength(3);
+      const emailHashes = new Set<unknown>();
+      for (const record of records) {
+        const attributes = record.attributes as Record<string, unknown>;
+        const resource = record.resource as Record<string, unknown>;
+        for (const key of ["user.email", "user.account_uuid", "organization.id", "user.id"]) {
+          expect(attributes[key]).toMatch(HASH);
+          expect(resource[key]).toMatch(HASH);
+        }
+        emailHashes.add(attributes["user.email"]);
+        emailHashes.add(resource["user.email"]);
+      }
+      expect(emailHashes.size).toBe(1);
+      expect(records[0]).toMatchObject({ attributes: { model: "m" }, resource: { "loopsync.task_id": "T1" } });
+      expectForwardedHashed(target.requests);
+      // The local hash and the export hash of the same input are the same.
+      expect(target.requests[0]?.body).toContain(String([...emailHashes][0]));
+    });
+
+    it("keeps raw identity values in otel.jsonl with content on, still hashed for export", async () => {
+      const { target, records } = await sendAll(true);
+      for (const record of records) {
+        expect(record.attributes).toMatchObject({ "user.email": EMAIL, "user.account_uuid": UUID, "organization.id": ORG });
+        expect(record.resource).toMatchObject({ "user.email": EMAIL, "organization.id": ORG });
+      }
+      expectForwardedHashed(target.requests);
+    });
+
+    it("creates a 0600 salt file once and reuses it across receivers", async () => {
+      const first = await start();
+      const saltPath = telemetryIdentitySaltPath(dir);
+      const salt = await readFile(saltPath);
+      expect(salt).toHaveLength(32);
+      expect((await stat(saltPath)).mode & 0o777).toBe(0o600);
+      await post(first, "/v1/metrics", metricsBody());
+      await first.flush();
+      await first.close();
+      const second = await start();
+      await post(second, "/v1/metrics", metricsBody());
+      await second.flush();
+      expect(await readFile(saltPath)).toEqual(salt);
+      const records = await readLines(stream("otel"));
+      expect(records).toHaveLength(2);
+      const a = (records[0]?.attributes as Record<string, unknown>)["user.email"];
+      const b = (records[1]?.attributes as Record<string, unknown>)["user.email"];
+      expect(a).toMatch(HASH);
+      expect(a).toBe(b);
+    });
   });
 
   it("counts export failures without retry and still accepts the data", async () => {
