@@ -596,7 +596,7 @@ export async function installRelease(options: InstallReleaseOptions): Promise<vo
     throw new UpdateError(`${errorMessage(error)} Current version ${from} is unchanged.`);
   }
 
-  state.previous = [from, ...state.previous.filter((entry) => entry !== from && entry !== tag)];
+  state.previous = [from, ...state.previous].filter((entry) => entry !== tag);
   state.previous = [...new Set(state.previous)].slice(0, 2);
   state.current = tag;
   state.available = undefined;

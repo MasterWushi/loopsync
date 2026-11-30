@@ -315,6 +315,30 @@ describe("update install", () => {
     expect(releases).toEqual([V3, V4, V5]);
   });
 
+  it("never lists the installed tag in previous when reinstalling the current tag", async () => {
+    const source = await makeSourceRepo(dir, [V1, V2]);
+    const home = join(dir, "home");
+    const env = testEnv(home, source);
+    // current V2 has no release directory, so the manual update rebuilds it.
+    await seedState(home, source, V2, [V1]);
+
+    const result = await runUpdate(
+      { version: V2 },
+      {
+        env,
+        buildRelease: fakeBuild(),
+        smokeTest: async ({ releaseDir }) => {
+          await access(releaseDir);
+        },
+      }
+    );
+    expect(result).toMatchObject({ status: "installed", from: V2, to: V2 });
+
+    const state = await readUpdateState(home);
+    expect(state.current).toBe(V2);
+    expect(state.previous).toEqual([V1]);
+  });
+
   it("allows a manual pinned downgrade and dedupes previous", async () => {
     const source = await makeSourceRepo(dir, [V1, V2]);
     const home = join(dir, "home");
