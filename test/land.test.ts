@@ -427,6 +427,11 @@ describe("land", () => {
     ) as Record<string, unknown>;
     expect(stateJson.baseBranch).toBe("main");
     expect(stateJson.baseRef).toBe(baseSha);
+    // baseRef is part of the schema, so later state writes keep it.
+    const parsedState = await readRunState(repo, runId);
+    expect(parsedState.baseRef).toBe(baseSha);
+    await writeRunState(repo, runId, { ...parsedState, status: "running" });
+    expect((await readRunState(repo, runId)).baseRef).toBe(baseSha);
     const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
     await verifyAction.handler({ runId }, { repoRoot: repo });
 

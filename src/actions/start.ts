@@ -20,10 +20,8 @@ import { missingBundledSkills, missingBundledSkillsWarning } from "../harnesses/
 import {
   executionPath,
   runDirectory,
-  runStateSchema,
   writeExecutionMd,
   writeFileAtomic,
-  writeJsonAtomic,
   writeRunState,
   writeTasks,
   type RunState,
@@ -377,6 +375,7 @@ export const startAction = defineAction({
       runId,
       ...(issue ? { issueNumber: issue.number } : {}),
       baseBranch,
+      ...(baseRef ? { baseRef } : {}),
       baseSha: worktree.baseSha,
       worktreePath: worktree.path,
       branch: worktree.branch,
@@ -388,10 +387,6 @@ export const startAction = defineAction({
       updatedAt: now,
     };
     const stateFile = await writeRunState(repoRoot, runId, state);
-    if (baseRef) {
-      // Keep the original SHA next to the resolved branch name.
-      await writeJsonAtomic(stateFile, { ...runStateSchema.parse(state), baseRef });
-    }
 
     // Start never writes into the user's checkout. Missing skills are only an advisory.
     warnings.push(...basePlan.warnings);

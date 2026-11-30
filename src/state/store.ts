@@ -69,6 +69,8 @@ export const runStateSchema = z.object({
   issueNumber: z.number().int().positive().optional(),
   prNumber: z.number().int().positive().optional(),
   baseBranch: z.string().min(1).default("main"),
+  /** The original base when `start` got a commit SHA; baseBranch is then a branch containing it. */
+  baseRef: z.string().min(1).optional(),
   baseSha: z.string().default(""),
   worktreePath: z.string().default(""),
   /** Run branch, recorded so cleanup can find it after the worktree is gone. */
