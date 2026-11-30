@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -136,28 +135,6 @@ export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
     String(options.maxBudgetUsd ?? 15),
     ...(allowedTools.length ? ["--allowedTools", allowedTools.join(",")] : []),
   ];
-}
-
-export async function launchClaude(options: ClaudeLaunchOptions): Promise<number> {
-  const binary = process.env.LOOPSYNC_CLAUDE_BIN || "claude";
-  const args = buildClaudeArgv(options);
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { cwd: options.cwd, stdio: "inherit", env: process.env });
-    child.on("error", reject);
-    child.on("close", (code) => resolve(code ?? 1));
-  });
-}
-
-/** Convenience: create a config, launch Claude, then remove the temporary config. */
-export async function launchClaudeWithMcp(
-  options: Omit<ClaudeLaunchOptions, "mcpConfigPath"> & ClaudeMcpConfigOptions
-): Promise<number> {
-  const config = await writeClaudeMcpConfig(options);
-  try {
-    return await launchClaude({ ...options, mcpConfigPath: config.path });
-  } finally {
-    await rm(config.directory, { recursive: true, force: true });
-  }
 }
 
 /** Where the harness abstraction writes the temporary MCP config. */

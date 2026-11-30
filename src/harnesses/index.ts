@@ -21,7 +21,3 @@ export function getHarness(name: string): Harness {
   }
   return harness;
 }
-
-export function listHarnesses(): HarnessName[] {
-  return [...harnessNames];
-}

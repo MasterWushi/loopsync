@@ -84,7 +84,7 @@ describe("harness launchers", () => {
   });
 
   it("builds Codex argv for writing and planning", () => {
-    expect(buildCodexArgv({ prompt: "do it", cwd: dir })).toEqual([
+    expect(buildCodexArgv({ prompt: "do it" })).toEqual([
       "exec",
       "--ignore-user-config",
       "--ignore-rules",
@@ -93,7 +93,7 @@ describe("harness launchers", () => {
       "--json",
       "do it",
     ]);
-    expect(buildCodexArgv({ prompt: "plan it", cwd: dir, planning: true })).toEqual([
+    expect(buildCodexArgv({ prompt: "plan it", planning: true })).toEqual([
       "exec",
       "--ignore-user-config",
       "--ignore-rules",
@@ -249,7 +249,6 @@ describe("harness isolation from user settings", () => {
     expect(isolated[0]).toBe("exec");
     const inherited = buildCodexArgv({
       prompt: "p",
-      cwd: base.cwd,
       inheritUserSettings: true,
     });
     expect(inherited).toEqual(["exec", "--sandbox", "workspace-write", "--json", "p"]);

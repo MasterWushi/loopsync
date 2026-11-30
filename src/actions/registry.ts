@@ -57,7 +57,3 @@ export const actions: readonly RegistryAction[] = [
 export function getAction(name: string): RegistryAction | undefined {
   return actions.find((action) => action.name === name);
 }
-
-export function actionNames(): string[] {
-  return actions.map((action) => action.name);
-}
