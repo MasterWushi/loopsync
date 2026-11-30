@@ -73,6 +73,9 @@ export const prAction = defineAction({
     }
 
     const issueNumber = input.issue ?? state?.issueNumber;
+    const attachPaths = (receipt.tier2?.artifacts ?? [])
+      .filter((artifact) => artifact.kind === "screenshot")
+      .map((artifact) => artifact.path);
     const result = await publishDraftPr(gitCwd, {
       runId,
       stateRoot: repoRoot,
@@ -80,6 +83,7 @@ export const prAction = defineAction({
       ...(input.body ? { body: input.body } : {}),
       ...(issueNumber ? { issueNumber } : {}),
       ...(input.base ? { base: input.base } : {}),
+      ...(attachPaths.length > 0 ? { attachPaths } : {}),
       receiptMarkdown: renderReceiptMarkdown(receipt),
     });
 

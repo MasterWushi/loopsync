@@ -101,6 +101,29 @@ export const guardReceiptSchema = z.object({
   skippedReason: z.string().optional(),
 });
 
+export const tier2AnomalySchema = z.object({
+  severity: z.enum(["error", "warning", "info"]),
+  source: z.string(),
+  message: z.string(),
+});
+
+export const runtimeArtifactSchema = z.object({
+  route: z.string(),
+  kind: z.enum(["aria-snapshot", "screenshot", "console-errors"]),
+  path: z.string(),
+  sha256: z.string(),
+  bytes: z.number().int().nonnegative(),
+});
+
+export const tier2ReceiptSchema = z.object({
+  status: z.enum(["passed", "failed", "skipped"]),
+  reason: z.string().optional(),
+  readyUrl: z.string().default(""),
+  durationMs: z.number().nonnegative(),
+  artifacts: z.array(runtimeArtifactSchema).default([]),
+  anomalies: z.array(tier2AnomalySchema).default([]),
+});
+
 export const receiptSchema = z.object({
   sha: z.string().min(1),
   runId: z.string().default(""),
@@ -110,6 +133,7 @@ export const receiptSchema = z.object({
   passed: z.boolean(),
   drift: driftReceiptSchema,
   tier1: z.array(tier1ReceiptEntrySchema).default([]),
+  tier2: tier2ReceiptSchema.optional(),
   guard: guardReceiptSchema.optional(),
   baseSha: z.string().optional(),
 });
@@ -120,6 +144,9 @@ export type TasksJson = z.infer<typeof tasksJsonSchema>;
 export type RunState = z.infer<typeof runStateSchema>;
 export type CiRerunRecord = z.infer<typeof ciRerunRecordSchema>;
 export type VerificationReceipt = z.infer<typeof receiptSchema>;
+export type Tier2Anomaly = z.infer<typeof tier2AnomalySchema>;
+export type RuntimeArtifact = z.infer<typeof runtimeArtifactSchema>;
+export type Tier2Receipt = z.infer<typeof tier2ReceiptSchema>;
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
@@ -422,6 +449,30 @@ export function renderReceiptMarkdown(receipt: VerificationReceipt): string {
     );
     for (const violation of parsed.guard.violations) {
       lines.push(`- ${violation}`);
+    }
+  }
+
+  if (parsed.tier2) {
+    const tier2 = parsed.tier2;
+    lines.push(
+      "",
+      "### Tier 2 — runtime/visual",
+      "",
+      `Status: ${tier2.status}${tier2.reason ? ` (${markdownCell(tier2.reason)})` : ""}`,
+      `Artifacts: ${tier2.artifacts.length}`
+    );
+    if (tier2.anomalies.length > 0) {
+      lines.push(
+        "",
+        "| Severity | Source | Detail |",
+        "| :--- | :--- | :--- |"
+      );
+      for (const anomaly of tier2.anomalies) {
+        lines.push(
+          `| ${markdownCell(anomaly.severity)} | ${markdownCell(anomaly.source)} | ` +
+            `${markdownCell(anomaly.message)} |`
+        );
+      }
     }
   }
 

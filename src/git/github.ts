@@ -60,6 +60,60 @@ export async function runGh(cwd: string, args: string[]): Promise<string> {
   }
 }
 
+/** First line of `gh --version`, e.g. "gh version 2.99.0 (2026-01-01)". */
+export async function ghVersion(cwd: string): Promise<string> {
+  const output = await runGh(cwd, ["--version"]);
+  const firstLine = output.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (!firstLine) {
+    throw new GhError("gh --version returned no output");
+  }
+  return firstLine;
+}
+
+export const MIN_ATTACH_GH_VERSION = "2.99.0";
+export const MAX_ATTACHMENTS = 50;
+
+/** `gh pr edit --attach` needs gh >= 2.99.0; compare numerically, not lexically. */
+export function supportsAttach(version: string): boolean {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match) {
+    return false;
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major !== 2) {
+    return major > 2;
+  }
+  if (minor !== 99) {
+    return minor > 99;
+  }
+  return patch >= 0;
+}
+
+export interface AttachArgs {
+  args: string[];
+  capped: boolean;
+  dropped: number;
+}
+
+/** Deduplicate paths (first occurrence wins) and cap attachments at 50. */
+export function buildAttachArgs(paths: readonly string[]): AttachArgs {
+  const unique: string[] = [];
+  for (const candidate of paths) {
+    const path = candidate.trim();
+    if (path && !unique.includes(path)) {
+      unique.push(path);
+    }
+  }
+  const kept = unique.slice(0, MAX_ATTACHMENTS);
+  return {
+    args: kept.flatMap((path) => ["--attach", path]),
+    capped: unique.length > MAX_ATTACHMENTS,
+    dropped: Math.max(0, unique.length - MAX_ATTACHMENTS),
+  };
+}
+
 async function runGit(cwd: string, args: string[]): Promise<string> {
   try {
     const { stdout } = await execFileAsync("git", args, { cwd, maxBuffer: 16 * 1024 * 1024 });
@@ -184,6 +238,8 @@ export interface PublishDraftPrOptions {
   issueNumber?: number;
   base?: string;
   receiptMarkdown?: string;
+  /** Absolute artifact paths to attach after the PR exists (Tier 2 screenshots). */
+  attachPaths?: readonly string[];
   /** Main repo root that holds `.loopsync/runs/`. Defaults to `cwd`. */
   stateRoot?: string;
 }
@@ -195,6 +251,45 @@ export interface PublishDraftPrResult {
   created: boolean;
   number: number | null;
   url: string | null;
+  /** Non-fatal problems, e.g. an old gh that cannot attach artifacts. */
+  warnings: string[];
+}
+
+/** Attach screenshots when gh supports it; never fail the PR over attachments. */
+async function attachArtifacts(
+  cwd: string,
+  prNumber: number | null,
+  paths: readonly string[]
+): Promise<string[]> {
+  if (paths.length === 0) {
+    return [];
+  }
+  if (prNumber === null) {
+    return ["Tier 2 screenshots were not attached: PR number is unknown."];
+  }
+  let version: string;
+  try {
+    version = await ghVersion(cwd);
+  } catch (error) {
+    const detail = redactSecrets(error instanceof Error ? error.message : String(error));
+    return [`Tier 2 screenshots were not attached: could not read gh version (${detail}).`];
+  }
+  if (!supportsAttach(version)) {
+    return [
+      `Tier 2 screenshots were not attached: ${version} does not support --attach ` +
+        `(requires gh >= ${MIN_ATTACH_GH_VERSION}).`,
+    ];
+  }
+  const { args, capped, dropped } = buildAttachArgs(paths);
+  try {
+    await runGh(cwd, ["pr", "edit", String(prNumber), ...args]);
+  } catch (error) {
+    const detail = redactSecrets(error instanceof Error ? error.message : String(error));
+    return [`Tier 2 screenshots were not attached: ${detail}`];
+  }
+  return capped
+    ? [`Attached ${MAX_ATTACHMENTS} Tier 2 screenshots; skipped ${dropped} over the limit.`]
+    : [];
 }
 
 async function openPrForBranch(
@@ -264,43 +359,53 @@ export async function publishDraftPr(
   await writeFile(bodyPath, body, "utf8");
 
   const existing = await openPrForBranch(cwd, branch);
+  const result: PublishDraftPrResult = existing
+    ? {
+        branch,
+        base,
+        bodyPath,
+        created: false,
+        number: existing.number,
+        url: existing.url || null,
+        warnings: [],
+      }
+    : {
+        branch,
+        base,
+        bodyPath,
+        created: true,
+        number: null,
+        url: null,
+        warnings: [],
+      };
+
   if (existing) {
     await runGh(cwd, ["pr", "edit", String(existing.number), "--body-file", bodyPath]);
-    return {
+  } else {
+    const createdOutput = await runGh(cwd, [
+      "pr",
+      "create",
+      "--draft",
+      "--head",
       branch,
+      "--base",
       base,
+      "--title",
+      redactSecrets(opts.title),
+      "--body-file",
       bodyPath,
-      created: false,
-      number: existing.number,
-      url: existing.url || null,
-    };
+    ]);
+    const url =
+      createdOutput
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("http"))
+        .pop() ?? null;
+    const opened = await openPrForBranch(cwd, branch);
+    result.number = opened?.number ?? null;
+    result.url = opened?.url || url;
   }
 
-  const createdOutput = await runGh(cwd, [
-    "pr",
-    "create",
-    "--draft",
-    "--head",
-    branch,
-    "--base",
-    base,
-    "--title",
-    redactSecrets(opts.title),
-    "--body-file",
-    bodyPath,
-  ]);
-  const url = createdOutput
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("http"))
-    .pop() ?? null;
-  const opened = await openPrForBranch(cwd, branch);
-  return {
-    branch,
-    base,
-    bodyPath,
-    created: true,
-    number: opened?.number ?? null,
-    url: opened?.url || url,
-  };
+  result.warnings = await attachArtifacts(cwd, result.number, opts.attachPaths ?? []);
+  return result;
 }

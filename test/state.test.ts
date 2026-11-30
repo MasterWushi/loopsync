@@ -196,6 +196,27 @@ describe("state store", () => {
     expect(markdown).toContain("Drift | clean");
   });
 
+  it("renders the tier 2 section only when the receipt has tier 2 data", () => {
+    const receipt = makeReceipt("abcdef012345", true);
+    receipt.tier2 = {
+      status: "failed",
+      reason: "console errors",
+      readyUrl: "http://localhost:3000/",
+      durationMs: 42,
+      artifacts: [],
+      anomalies: [
+        { severity: "error", source: "console", message: "boom | pipe" },
+      ],
+    };
+    const markdown = renderReceiptMarkdown(receipt);
+    expect(markdown).toContain("### Tier 2 — runtime/visual");
+    expect(markdown).toContain("Status: failed (console errors)");
+    expect(markdown).toContain("Artifacts: 0");
+    expect(markdown).toContain("| error | console | boom \\| pipe |");
+
+    expect(renderReceiptMarkdown(makeReceipt("abcdef012345", true))).not.toContain("### Tier 2");
+  });
+
   it("never puts absolute local log paths in the receipt markdown", () => {
     expect(displayLogPath("/home/u/proj/.loopsync/runs/r/logs/test-1.log")).toBe(
       ".loopsync/runs/r/logs/test-1.log"

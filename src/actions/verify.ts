@@ -8,8 +8,9 @@ import {
 } from "../adapters/plugin-loader.js";
 import { checkDrift, currentHeadSha, gitOutput, refExists } from "../git/drift.js";
 import { assertInsideWorktree } from "../git/worktree.js";
-import { checkDiffGuard, type DiffGuardResult } from "../guards/circuit-breaker.js";
+import { checkDiffGuard, redactSecrets, type DiffGuardResult } from "../guards/circuit-breaker.js";
 import { applyBaselineToResults, readBaselineFile, resolveBaselinePath } from "../verify/baseline.js";
+import { runTier2, redactUrl } from "../verify/tier2.js";
 import { runTier1Check, type CommandResult } from "../verify/tier1.js";
 import {
   logsDir,
@@ -180,7 +181,33 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
     (result) => result.passed || result.passedWithBaseline
   );
 
-  const passed = requiredOk && drift.status !== "conflicted" && (guard?.ok ?? true);
+  let tier2: VerificationReceipt["tier2"];
+  if (config.verification.tier2.enabled && requiredOk) {
+    try {
+      tier2 = await runTier2({
+        repoRoot,
+        runId: effectiveRunId,
+        worktreePath: cwd,
+        config: config.verification.tier2,
+      });
+    } catch (error) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error));
+      tier2 = {
+        status: "failed",
+        reason: message,
+        readyUrl: redactUrl(config.verification.tier2.readyUrl ?? ""),
+        durationMs: 0,
+        artifacts: [],
+        anomalies: [{ severity: "error", source: "tier2", message }],
+      };
+    }
+  }
+
+  const passed =
+    requiredOk &&
+    drift.status !== "conflicted" &&
+    (guard?.ok ?? true) &&
+    tier2?.status !== "failed";
   const createdAt = new Date().toISOString();
 
   if (runId) {
@@ -196,6 +223,7 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
     passed,
     drift,
     tier1,
+    ...(tier2 ? { tier2 } : {}),
     ...(guard ? { guard } : {}),
     ...(baseSha ? { baseSha } : {}),
   };

@@ -178,6 +178,25 @@ describe("detectProject", () => {
     expect(config?.circuitBreakers.toolOutputMaxChars).toBe(4000);
   });
 
+  it("parses an old config without verification.tier2", async () => {
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({
+        verification: { tier1: [{ id: "t", cmd: "echo t" }] },
+      })
+    );
+    const config = await loadLoopsyncConfig(dir);
+    expect(config?.verification.tier2).toEqual({
+      enabled: false,
+      readyTimeoutSec: 60,
+      routes: ["/"],
+      capture: ["aria-snapshot", "screenshot", "console-errors"],
+      playwrightCmd: "playwright-cli",
+      baselineDir: ".loopsync/baselines/tier2",
+    });
+  });
+
   it("returns null when no config exists", async () => {
     expect(await loadLoopsyncConfig(dir)).toBeNull();
     expect(DEFAULT_LOOPSYNC_CONFIG.guards.maxDiffFiles).toBe(40);

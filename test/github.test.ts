@@ -3,7 +3,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   assertNotCrossRepoPr,
+  buildAttachArgs,
+  ghVersion,
   publishDraftPr,
+  supportsAttach,
 } from "../src/git/github.js";
 import {
   git,
@@ -136,5 +139,109 @@ describe("github safety guards", () => {
 
     const remoteHead = (await git(repo, ["rev-parse", "origin/main"])).trim();
     expect(remoteHead).toBe((await git(repo, ["rev-parse", "HEAD"])).trim());
+  });
+
+  it("parses gh --version and gates --attach on 2.99.0", async () => {
+    const gh = await fakeGh(
+      "gh-version.sh",
+      'if [ "$1" = "--version" ]; then echo "gh version 2.99.0 (2026-01-01)"; exit 0; fi\nexit 1'
+    );
+    process.env.LOOPSYNC_GH_BIN = gh;
+
+    expect(await ghVersion(dir)).toBe("gh version 2.99.0 (2026-01-01)");
+    expect(supportsAttach("gh version 2.99.0 (2026-01-01)")).toBe(true);
+    expect(supportsAttach("2.99.0")).toBe(true);
+    expect(supportsAttach("gh version 2.100.0 (2026-01-01)")).toBe(true);
+    expect(supportsAttach("gh version 2.98.9 (2026-01-01)")).toBe(false);
+    expect(supportsAttach("gh version 3.0.0 (2026-01-01)")).toBe(true);
+    expect(supportsAttach("not a version")).toBe(false);
+  });
+
+  it("deduplicates and caps attachment args at 50", () => {
+    const deduped = buildAttachArgs(["/x.png", "/x.png", "/y.png"]);
+    expect(deduped).toEqual({
+      args: ["--attach", "/x.png", "--attach", "/y.png"],
+      capped: false,
+      dropped: 0,
+    });
+
+    const many = [
+      "/tmp/a.png",
+      "/tmp/a.png",
+      ...Array.from({ length: 51 }, (_, index) => `/tmp/shot-${index}.png`),
+    ];
+    const capped = buildAttachArgs(many);
+    expect(capped.capped).toBe(true);
+    expect(capped.dropped).toBe(2);
+    expect(capped.args).toHaveLength(100);
+    expect(capped.args.filter((arg) => arg === "--attach")).toHaveLength(50);
+    expect(capped.args.slice(0, 2)).toEqual(["--attach", "/tmp/a.png"]);
+  });
+
+  async function setupPublishRepo(version: string): Promise<{ repo: string; logPath: string }> {
+    const origin = join(dir, "origin.git");
+    await git(dir, ["init", "--bare", origin]);
+    const repo = join(dir, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    await git(repo, ["remote", "add", "origin", origin]);
+    await git(repo, ["push", "-u", "origin", "main"]);
+
+    const logPath = join(dir, "gh-args.log");
+    const gh = await fakeGh(
+      "gh-attach.sh",
+      [
+        'if [ -n "$GH_LOG" ]; then printf "%s\\n" "$*" >> "$GH_LOG"; fi',
+        `if [ "$1" = "--version" ]; then echo "gh version ${version} (2026-01-01)"; exit 0; fi`,
+        'case "$1 $2" in',
+        '  "auth status") exit 0 ;;',
+        '  "repo view") echo \'{"owner":{"login":"o"},"name":"r","defaultBranchRef":{"name":"main"}}\'; exit 0 ;;',
+        '  "pr list") echo \'[{"number":7,"url":"https://github.com/o/r/pull/7"}]\'; exit 0 ;;',
+        '  "pr edit") exit 0 ;;',
+        '  "pr create") echo "https://github.com/o/r/pull/7"; exit 0 ;;',
+        "esac",
+        "exit 1",
+      ].join("\n")
+    );
+    process.env.LOOPSYNC_GH_BIN = gh;
+    process.env.GH_LOG = logPath;
+    return { repo, logPath };
+  }
+
+  it("attaches tier 2 screenshots with gh pr edit --attach", async () => {
+    const { repo, logPath } = await setupPublishRepo("2.99.0");
+    const shots = [
+      join(dir, "shot-a.png"),
+      join(dir, "shot-a.png"),
+      join(dir, "shot-b.png"),
+    ];
+
+    const result = await publishDraftPr(repo, {
+      runId: "run-x",
+      title: "Test PR",
+      attachPaths: shots,
+    });
+
+    expect(result.warnings).toEqual([]);
+    const args = await readFile(logPath, "utf8");
+    expect(args).toContain("pr edit 7");
+    expect(args).toContain(`--attach ${shots[0]}`);
+    expect(args).toContain(`--attach ${shots[2]}`);
+    expect(args.match(/--attach/g)).toHaveLength(2);
+  });
+
+  it("warns instead of attaching when gh predates --attach", async () => {
+    const { repo, logPath } = await setupPublishRepo("2.98.9");
+
+    const result = await publishDraftPr(repo, {
+      runId: "run-x",
+      title: "Test PR",
+      attachPaths: [join(dir, "shot.png")],
+    });
+
+    expect(result.warnings.join(" ")).toMatch(/does not support --attach/);
+    expect(await readFile(logPath, "utf8")).not.toContain("--attach");
   });
 });

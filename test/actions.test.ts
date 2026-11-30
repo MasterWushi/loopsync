@@ -5,6 +5,7 @@ import { actions, getAction } from "../src/actions/registry.js";
 import { probeAction } from "../src/actions/probe.js";
 import { driftAction } from "../src/actions/drift.js";
 import { verifyAction } from "../src/actions/verify.js";
+import { previewAction } from "../src/actions/preview.js";
 import { prAction } from "../src/actions/pr.js";
 import { startAction } from "../src/actions/start.js";
 import { readReceipt, readTasks } from "../src/state/store.js";
@@ -29,6 +30,7 @@ describe("actions", () => {
       "wave",
       "verify",
       "receipt",
+      "preview",
       "baseline",
       "drift",
       "pr",
@@ -223,6 +225,12 @@ describe("actions", () => {
 
     await expect(prAction.handler({}, { repoRoot: dir })).rejects.toThrow(
       /No passing verification receipt/
+    );
+  });
+
+  it("errors clearly when preview runs without tier 2 configuration", async () => {
+    await expect(previewAction.handler({}, { repoRoot: dir })).rejects.toThrow(
+      /Tier 2 is not configured/
     );
   });
 });

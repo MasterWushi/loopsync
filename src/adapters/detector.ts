@@ -21,6 +21,26 @@ export const worktreeSetupCommandSchema = z.object({
 
 export type WorktreeSetupCommand = z.infer<typeof worktreeSetupCommandSchema>;
 
+export const TIER2_CAPTURES = ["aria-snapshot", "screenshot", "console-errors"] as const;
+
+export const tier2CaptureSchema = z.enum(TIER2_CAPTURES);
+
+export const DEFAULT_TIER2_BASELINE_DIR = ".loopsync/baselines/tier2";
+
+export const tier2ConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** User-declared preview command, run with `shell: true` in the worktree. */
+  previewCmd: z.string().min(1).optional(),
+  readyUrl: z.string().min(1).optional(),
+  readyTimeoutSec: z.number().int().positive().default(60),
+  routes: z.array(z.string().min(1)).default(["/"]),
+  capture: z.array(tier2CaptureSchema).default([...TIER2_CAPTURES]),
+  playwrightCmd: z.string().min(1).default("playwright-cli"),
+  baselineDir: z.string().min(1).default(DEFAULT_TIER2_BASELINE_DIR),
+});
+
+export type Tier2Config = z.infer<typeof tier2ConfigSchema>;
+
 export const DEFAULT_PROTECTED_PATHS = [
   ".github/workflows/**",
   "infra/terraform/**",
@@ -65,6 +85,7 @@ export const loopsyncConfigSchema = z.object({
   verification: z
     .object({
       tier1: z.array(tier1CheckSchema).default([]),
+      tier2: tier2ConfigSchema.default({}),
     })
     .default({}),
   worktree: z
