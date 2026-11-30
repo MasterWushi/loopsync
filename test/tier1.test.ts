@@ -76,6 +76,43 @@ describe("runTier1Check", () => {
     expect(first.fullLogPath).not.toBe(second.fullLogPath);
   });
 
+  it("runs checks non-interactively: CI=true and a closed, non-TTY stdin", async () => {
+    // readFileSync(0) blocks until EOF; with an inherited or piped stdin this would hang.
+    const script = [
+      "const fs = require('fs');",
+      "const stdin = fs.readFileSync(0, 'utf8');",
+      "console.log(JSON.stringify({ ci: process.env.CI, tty: Boolean(process.stdin.isTTY), stdin }));",
+    ].join(" ");
+    const result = await runTier1Check(
+      { id: "env", cmd: `${node} -e "${script}"`, timeoutSec: 10, required: true },
+      dir,
+      join(dir, "logs")
+    );
+
+    expect(result.passed).toBe(true);
+    expect(JSON.parse(result.excerpt.trim())).toEqual({ ci: "true", tty: false, stdin: "" });
+  });
+
+  it("lets check-level env override CI and keeps the inherited env", async () => {
+    process.env.LOOPSYNC_TIER1_TEST = "inherited";
+    try {
+      const result = await runTier1Check(
+        {
+          id: "env-override",
+          cmd: `${node} -e 'console.log(process.env.CI + " " + process.env.LOOPSYNC_TIER1_TEST)'`,
+          timeoutSec: 10,
+          required: true,
+          env: { CI: "false" },
+        },
+        dir,
+        join(dir, "logs")
+      );
+      expect(result.excerpt.trim()).toBe("false inherited");
+    } finally {
+      delete process.env.LOOPSYNC_TIER1_TEST;
+    }
+  });
+
   it("redacts secrets before writing the log and excerpt", async () => {
     const token = "ghp_aaaaaaaaaaaaaaaaaaaaaaaa";
     const command = `${node} -e 'console.log("token=${token}"); process.exit(1)'`;

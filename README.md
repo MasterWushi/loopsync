@@ -99,6 +99,10 @@ are skipped. Setup commands run in the new worktree through the Tier 1 runner: o
 and loudly truncated, the full log stays under `.loopsync/`, and a non-zero exit fails the operation
 with the command id, exit code, and log path.
 
+The Tier 1 runner (checks and setup commands) runs each command non-interactively: stdin is
+closed and `CI=true` is set, so watch modes and prompts cannot hang. A check can override this
+with an `env` map, for example `{ "id": "test", "cmd": "npm test", "env": { "CI": "false" } }`.
+
 ## Configuration
 
 `loopsync.json` or `loopsync.yaml` at the repo root overrides detection and guards. For example:

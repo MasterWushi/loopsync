@@ -8,6 +8,8 @@ export const tier1CheckSchema = z.object({
   cmd: z.string().min(1),
   timeoutSec: z.number().int().positive().default(180),
   required: z.boolean().default(true),
+  /** Extra env for this check only; overrides the inherited env and the `CI=true` default. */
+  env: z.record(z.string()).optional(),
 });
 
 export type Tier1Check = z.infer<typeof tier1CheckSchema>;

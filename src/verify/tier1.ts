@@ -70,7 +70,14 @@ export async function runTier1Check(
   const start = Date.now();
 
   return new Promise((resolve) => {
-    const child = spawn(check.cmd, { cwd, shell: true, env: process.env });
+    // Non-interactive by default: CI=true turns off watch modes and prompts, and an
+    // ignored stdin (EOF at once) means nothing can block on TTY input.
+    const child = spawn(check.cmd, {
+      cwd,
+      shell: true,
+      env: { ...process.env, CI: "true", ...check.env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const chunks: string[] = [];
 
     const timer = setTimeout(() => {
