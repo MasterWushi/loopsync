@@ -247,4 +247,42 @@ describe("detectProject", () => {
     await writeFixture(dir, "loopsync.json", JSON.stringify({ guards: { maxDiffFiles: -1 } }));
     await expect(loadLoopsyncConfig(dir)).rejects.toThrow(/Invalid loopsync config/);
   });
+
+  it("defaults telemetry to enabled without content or export, and no model", () => {
+    expect(DEFAULT_LOOPSYNC_CONFIG.telemetry).toEqual({ enabled: true, content: false });
+    expect(DEFAULT_LOOPSYNC_CONFIG.harness.model).toBeUndefined();
+  });
+
+  it("accepts telemetry settings and harness.model", async () => {
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({
+        harness: { model: "claude-opus-5-5" },
+        telemetry: {
+          content: true,
+          export: { endpoint: "https://otel.example.com/v1", headers: { "x-key": "v" } },
+        },
+      })
+    );
+    const config = await loadLoopsyncConfig(dir);
+    expect(config?.harness.model).toBe("claude-opus-5-5");
+    expect(config?.telemetry).toEqual({
+      enabled: true,
+      content: true,
+      export: { endpoint: "https://otel.example.com/v1", headers: { "x-key": "v" } },
+    });
+  });
+
+  it.each([
+    { telemetry: { enabled: "yes" } },
+    { telemetry: { content: 1 } },
+    { telemetry: { export: { endpoint: "not a url" } } },
+    { telemetry: { export: { headers: { "x-key": 5 } } } },
+    { harness: { model: "" } },
+    { harness: { model: 42 } },
+  ])("rejects invalid telemetry or model config %j", async (raw) => {
+    await writeFixture(dir, "loopsync.json", JSON.stringify(raw));
+    await expect(loadLoopsyncConfig(dir)).rejects.toThrow(/Invalid loopsync config/);
+  });
 });

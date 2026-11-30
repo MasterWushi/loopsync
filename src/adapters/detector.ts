@@ -125,10 +125,29 @@ export const harnessConfigSchema = z
     /** Let headless workers load the user's personal CLI settings, MCP servers, and plugins. */
     inheritUserSettings: z.boolean().default(false),
     toolPruning: toolPruningConfigSchema.default({}),
+    /** Model passed to every worker (Claude Code `--model`). Absent means the harness default. */
+    model: z.string().min(1).optional(),
   })
   .default({});
 
 export type HarnessConfig = z.infer<typeof harnessConfigSchema>;
+
+/** Local telemetry under `.loopsync/telemetry/<runId>/`. Nothing leaves the machine unless export is set. */
+export const telemetryConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    /** Record prompt and output content, not only metadata. */
+    content: z.boolean().default(false),
+    export: z
+      .object({
+        endpoint: z.string().url().optional(),
+        headers: z.record(z.string(), z.string()).optional(),
+      })
+      .optional(),
+  })
+  .default({});
+
+export type TelemetryConfig = z.infer<typeof telemetryConfigSchema>;
 
 export const DEFAULT_PROTECTED_PATHS = [
   ".github/workflows/**",
@@ -156,6 +175,7 @@ export const loopsyncConfigSchema = z.object({
     })
     .default({}),
   harness: harnessConfigSchema,
+  telemetry: telemetryConfigSchema,
   guards: z
     .object({
       protectedPaths: z.array(z.string()).default([...DEFAULT_PROTECTED_PATHS]),

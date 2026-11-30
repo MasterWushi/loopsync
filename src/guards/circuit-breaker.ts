@@ -188,9 +188,18 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 
 /** Remove common credential shapes before text reaches logs, receipts or PR bodies. */
 export function redactSecrets(text: string): string {
+  return redactSecretsCounted(text).text;
+}
+
+/** Same as `redactSecrets`, plus the number of replacements made. */
+export function redactSecretsCounted(text: string): { text: string; count: number } {
   let redacted = text;
+  let count = 0;
   for (const [pattern, replacement] of SECRET_PATTERNS) {
-    redacted = redacted.replace(pattern, replacement);
+    redacted = redacted.replace(pattern, () => {
+      count += 1;
+      return replacement;
+    });
   }
-  return redacted;
+  return { text: redacted, count };
 }

@@ -5,6 +5,7 @@ import {
   globToRegExp,
   matchesGlob,
   redactSecrets,
+  redactSecretsCounted,
 } from "../src/guards/circuit-breaker.js";
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
 
@@ -56,6 +57,20 @@ describe("redactSecrets", () => {
     const token = `ghp_${"Z".repeat(24)}`;
     const redacted = redactSecrets(`${token} and ${token}`);
     expect(redacted.match(/\[REDACTED:github-token\]/g)).toHaveLength(2);
+  });
+});
+
+describe("redactSecretsCounted", () => {
+  it("returns the redacted text and the replacement count", () => {
+    const token = `ghp_${"Z".repeat(24)}`;
+    const text = `${token} and ${token} and sk-ant-${"f".repeat(24)}`;
+    const result = redactSecretsCounted(text);
+    expect(result.text).toBe(redactSecrets(text));
+    expect(result.count).toBe(3);
+  });
+
+  it("returns zero for ordinary text", () => {
+    expect(redactSecretsCounted("plain text")).toEqual({ text: "plain text", count: 0 });
   });
 });
 
