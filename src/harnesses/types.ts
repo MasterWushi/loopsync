@@ -17,6 +17,11 @@ export interface HarnessLaunchOptions {
   signal?: AbortSignal;
   /** Optional model id passed through to harnesses that accept `--model`. */
   model?: string;
+  /**
+   * When true, let the CLI load the user's personal settings, MCP servers, hooks, and plugins.
+   * Default false: a headless worker sees loopsync's MCP server only.
+   */
+  inheritUserSettings?: boolean;
 }
 
 export interface HarnessResult {
@@ -30,6 +35,8 @@ export interface HarnessResult {
 export interface HarnessCommand {
   cmd: string;
   args: string[];
+  /** Extra environment variables merged over the parent process env for this spawn. */
+  env?: Record<string, string>;
 }
 
 export interface Harness {

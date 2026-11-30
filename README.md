@@ -73,6 +73,21 @@ are skipped. Setup commands run in the new worktree through the Tier 1 runner: o
 and loudly truncated, the full log stays under `.loopsync/`, and a non-zero exit fails the operation
 with the command id, exit code, and log path.
 
+## Configuration
+
+`loopsync.json` or `loopsync.yaml` at the repo root overrides detection and guards. For example:
+
+```json
+{
+  "harness": { "inheritUserSettings": false }
+}
+```
+
+`harness.inheritUserSettings` defaults to `false`: headless workers load only loopsync's MCP
+server, not your personal CLI settings, MCP servers, hooks, plugins, output styles, or global
+instruction files. Set it to `true` to let workers inherit them. See
+[`docs/V1_DESIGN.md`](docs/V1_DESIGN.md) section 10 for the per-harness flags and remaining gaps.
+
 ## Development
 
 ```bash

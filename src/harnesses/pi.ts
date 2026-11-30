@@ -5,6 +5,7 @@ export interface PiLaunchOptions {
   prompt: string;
   mode: "plan" | "work";
   model?: string;
+  inheritUserSettings?: boolean;
 }
 
 /**
@@ -13,9 +14,32 @@ export interface PiLaunchOptions {
  * `--no-session` (ephemeral), and `--model <pattern>`. Pi has no dedicated read-only
  * sandbox flag; plan mode enables only the `read` built-in tool through the `--tools`
  * allowlist, so edit/write/bash cannot run.
+ *
+ * Isolation from the user's personal Pi settings (flags verified against the installed Pi CLI).
+ *
+ * Can isolate:
+ * - `--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-themes`: skip the user's
+ *   installed extensions, skills, prompt templates, and themes.
+ * - `--no-context-files`: skip AGENTS.md/CLAUDE.md discovery; the worker prompt already embeds
+ *   AGENTS.md.
+ * - `--no-mcp`: skip the user's MCP servers.
+ *
+ * Cannot isolate: `~/.pi/agent/settings.json` (model defaults and similar) still loads.
+ * Plan mode uses the built-in `read` tool, so it does not depend on any extension.
  */
 export function buildPiArgv(options: PiLaunchOptions): string[] {
+  const isolate = options.inheritUserSettings !== true;
   const args = ["-p", "--mode", "json", "--no-session"];
+  if (isolate) {
+    args.push(
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-context-files",
+      "--no-mcp"
+    );
+  }
   if (options.model) {
     args.push("--model", options.model);
   }

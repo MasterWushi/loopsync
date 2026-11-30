@@ -7,12 +7,27 @@ export interface CodexLaunchOptions {
   cwd: string;
   /** `true` uses a read-only sandbox for planning; `false` allows workspace writes. */
   planning?: boolean;
+  inheritUserSettings?: boolean;
 }
 
-/** Exact argv for `codex exec ...`; exported so tests never need to spawn Codex. */
+/**
+ * Exact argv for `codex exec ...`; exported so tests never need to spawn Codex.
+ *
+ * Isolation from the user's personal Codex settings (verified with Codex CLI 0.172.0 `codex exec`).
+ *
+ * Can isolate:
+ * - `--ignore-user-config` skips `$CODEX_HOME/config.toml`, so the user's MCP servers and
+ *   profiles are not loaded. Auth still uses CODEX_HOME.
+ * - `--ignore-rules` skips user and project execpolicy `.rules` files.
+ *
+ * Cannot isolate: the global `$CODEX_HOME/AGENTS.md` still loads (no flag), and pointing
+ * CODEX_HOME elsewhere breaks auth.
+ */
 export function buildCodexArgv(options: CodexLaunchOptions): string[] {
+  const isolate = options.inheritUserSettings !== true;
   return [
     "exec",
+    ...(isolate ? ["--ignore-user-config", "--ignore-rules"] : []),
     "--sandbox",
     options.planning ? "read-only" : "workspace-write",
     "--json",
@@ -37,6 +52,7 @@ export function buildCodexHarnessArgv(options: HarnessLaunchOptions): HarnessCom
       prompt: options.prompt,
       cwd: options.cwd,
       planning: options.mode === "plan",
+      inheritUserSettings: options.inheritUserSettings,
     }),
   };
 }

@@ -46,6 +46,12 @@ export const loopsyncConfigSchema = z.object({
       baselinePath: z.string().optional(),
     })
     .default({}),
+  harness: z
+    .object({
+      /** Let headless workers load the user's personal CLI settings, MCP servers, and plugins. */
+      inheritUserSettings: z.boolean().default(false),
+    })
+    .default({}),
   guards: z
     .object({
       protectedPaths: z.array(z.string()).default([...DEFAULT_PROTECTED_PATHS]),
