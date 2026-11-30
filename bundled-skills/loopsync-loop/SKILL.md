@@ -9,8 +9,11 @@ You are one worker in a loopsync run. `tasks.json` is the source of truth.
 
 ## Per-task loop
 
-1. Read `.loopsync/runs/<run-id>/tasks.json`. Pick the first task in the lowest
-   wave whose dependencies are `completed` and whose `status` is `pending`.
+1. Read `tasks.json` from the main checkout's run directory (the absolute
+   `tasksPath` printed by `loopsync start`). The run worktree has no `.loopsync/`
+   directory; from a worker worktree, the main checkout is the parent of
+   `git rev-parse --path-format=absolute --git-common-dir`. Pick the first task in
+   the lowest wave whose dependencies are `completed` and whose `status` is `pending`.
 2. Set its `status` to `in_progress` and increment `attempts`.
 3. Change only files under `ownedPaths` in the run worktree. Do not touch
    protected paths from `loopsync.json`.
