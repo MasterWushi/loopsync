@@ -33,6 +33,8 @@ export interface CheckAttempt {
   passed: boolean;
   durationMs: number;
   failureHash?: string;
+  /** Redacted, ANSI-free log of this run (the first failure of a flaky pass stays referenced). */
+  fullLogPath: string;
   /** The run hit `timeoutSec`; a timed-out run is never rerun. */
   timedOut?: boolean;
 }
@@ -147,6 +149,7 @@ export async function runTier1Check(
       passed,
       durationMs: run.durationMs,
       ...(passed ? {} : { failureHash: hashFailure(run.clean, cwd) }),
+      fullLogPath: run.fullLogPath,
       ...(run.timedOut ? { timedOut: true } : {}),
     });
     if (passed || run.timedOut || n > retries) break;

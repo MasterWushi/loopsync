@@ -197,9 +197,74 @@ export function runRefPrefix(runId: string): string {
   return `refs/loopsync/${runId}/`;
 }
 
+/**
+ * Make `value` a safe single git ref path segment: characters outside `[A-Za-z0-9._-]`
+ * become `-`, `..` runs collapse, and leading `.`/`-` and trailing `.`/`.lock` are removed.
+ * Throws when nothing safe is left.
+ */
+export function refSegment(value: string, context = "ref segment"): string {
+  let segment = value
+    .trim()
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[.-]+/, "");
+  for (;;) {
+    const next = segment.replace(/\.lock$/i, "").replace(/\.+$/, "");
+    if (next === segment) break;
+    segment = next;
+  }
+  if (!segment || segment === "@") {
+    throw new WorktreeGuardError(`Cannot build a git ref from ${context} ${JSON.stringify(value)}.`);
+  }
+  return segment;
+}
+
 /** `refs/loopsync/<runId>/<taskId>/a<attempt>`: one worker attempt's saved commits. */
 export function workerRefName(runId: string, taskId: string, attempt: number): string {
-  return `${runRefPrefix(runId)}${taskId}/a${attempt}`;
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    throw new WorktreeGuardError(`Invalid worker attempt number ${attempt} for task ${taskId}.`);
+  }
+  return `${runRefPrefix(runId)}${refSegment(taskId, "task id")}/a${attempt}`;
+}
+
+async function readRef(repoRoot: string, ref: string): Promise<string | null> {
+  try {
+    const oid = (await runGit(repoRoot, ["rev-parse", "--verify", "--quiet", ref])).trim();
+    return oid || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Point a new ref at `oid` without ever overwriting an existing ref. Tries `ref`, then
+ * `ref-2`, `ref-3`, ... and creates the first free name (create-only `update-ref` with a zero
+ * old oid). A candidate that already points at `oid` is reused. Returns the ref used.
+ */
+export async function createRefNoOverwrite(
+  repoRoot: string,
+  ref: string,
+  oid: string,
+  maxSuffix = 100
+): Promise<string> {
+  const zero = "0".repeat(oid.length);
+  for (let n = 1; n <= maxSuffix; n++) {
+    const candidate = n === 1 ? ref : `${ref}-${n}`;
+    const existing = await readRef(repoRoot, candidate);
+    if (existing === oid) {
+      return candidate;
+    }
+    if (existing) {
+      continue;
+    }
+    try {
+      await runGit(repoRoot, ["update-ref", "--no-deref", candidate, oid, zero]);
+      return candidate;
+    } catch {
+      // Created concurrently (or name conflict): try the next suffix.
+    }
+  }
+  throw new WorktreeGuardError(`No free ref name for ${ref} after ${maxSuffix} tries.`);
 }
 
 /** Delete every `refs/loopsync/<runId>/*` ref. Returns the deleted ref names. */

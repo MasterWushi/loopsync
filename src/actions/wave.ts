@@ -15,6 +15,7 @@ import { currentHeadSha, gitOutput } from "../git/drift.js";
 import { setupWorktree } from "../git/worktree-setup.js";
 import {
   assertInsideWorktree,
+  createRefNoOverwrite,
   createWorktree,
   removeWorktree,
   workerRefName,
@@ -501,8 +502,11 @@ async function saveWorkerRef(
   if (!Number.isFinite(count) || count === 0) {
     return null;
   }
-  const ref = workerRefName(runId, entry.task.id, entry.task.attempts + 1);
-  await gitOutput(repoRoot, ["update-ref", ref, tip]);
+  const ref = await createRefNoOverwrite(
+    repoRoot,
+    workerRefName(runId, entry.task.id, entry.task.attempts + 1),
+    tip
+  );
   entry.savedRef = ref;
   return ref;
 }

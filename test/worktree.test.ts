@@ -4,9 +4,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   assertInsideWorktree,
   assertNonEmptyBranch,
+  createRefNoOverwrite,
   createWorktree,
+  deleteRunRefs,
+  refSegment,
   removeWorktree,
   stripOwnerPrefix,
+  workerRefName,
 } from "../src/git/worktree.js";
 import {
   git,
@@ -39,6 +43,24 @@ describe("worktree lifecycle", () => {
 
   afterEach(async () => {
     await removeTempDir(base);
+  });
+
+  it("never overwrites a saved worker ref: two saves for the same task and attempt keep both", async () => {
+    const first = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    await writeFixture(repo, "a.txt", "a\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "second");
+    const second = (await git(repo, ["rev-parse", "HEAD"])).trim();
+
+    const name = workerRefName("run-1", "T1", 1);
+    expect(await createRefNoOverwrite(repo, name, first)).toBe(name);
+    expect(await createRefNoOverwrite(repo, name, second)).toBe(`${name}-2`);
+    // Saving the same commit again reuses its ref instead of adding another.
+    expect(await createRefNoOverwrite(repo, name, second)).toBe(`${name}-2`);
+
+    expect((await git(repo, ["rev-parse", name])).trim()).toBe(first);
+    expect((await git(repo, ["rev-parse", `${name}-2`])).trim()).toBe(second);
+    expect((await deleteRunRefs(repo, "run-1")).sort()).toEqual([name, `${name}-2`]);
   });
 
   it("creates an isolated worktree with zdiff3 and rerere", async () => {
@@ -88,5 +110,20 @@ describe("branch name helpers", () => {
     expect(stripOwnerPrefix("  feature/x  ")).toBe("feature/x");
     expect(() => assertNonEmptyBranch("")).toThrow(/empty/);
     expect(assertNonEmptyBranch("owner:feature")).toBe("feature");
+  });
+
+  it("builds worker ref names only from safe task id segments", () => {
+    expect(workerRefName("run-1", "T4", 2)).toBe("refs/loopsync/run-1/T4/a2");
+    expect(refSegment("T4")).toBe("T4");
+    expect(refSegment("a/b c:d~e^f?g*h[i\\j")).toBe("a-b-c-d-e-f-g-h-i-j");
+    expect(refSegment("../evil..x.lock")).toBe("evil.x");
+    expect(refSegment(".hidden.")).toBe("hidden");
+    expect(workerRefName("run-1", "../../heads/main", 1)).toBe("refs/loopsync/run-1/heads-main/a1");
+    expect(() => refSegment("")).toThrow(/Cannot build a git ref/);
+    expect(() => refSegment("..")).toThrow(/Cannot build a git ref/);
+    expect(() => refSegment("...lock.")).not.toThrow();
+    expect(() => refSegment("-.")).toThrow(/Cannot build a git ref/);
+    expect(() => workerRefName("run-1", "/", 1)).toThrow(/task id/);
+    expect(() => workerRefName("run-1", "T1", 0)).toThrow(/attempt/);
   });
 });

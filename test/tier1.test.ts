@@ -167,6 +167,18 @@ describe("runTier1Check", () => {
     expect(typeof result.attempts?.[0]?.durationMs).toBe("number");
   });
 
+  it("keeps a log path per attempt so the first failure of a flaky pass is referenced", async () => {
+    const result = await runTier1Check(await flakyCheck("flakylog"), dir, join(dir, "logs"), 4000, {
+      retries: 1,
+    });
+    const [first, second] = result.attempts ?? [];
+    expect(first?.fullLogPath).toBeTruthy();
+    expect(second?.fullLogPath).toBe(result.fullLogPath);
+    expect(first?.fullLogPath).not.toBe(second?.fullLogPath);
+    expect(await readFile(first!.fullLogPath, "utf8")).toContain("failure: flaky boom");
+    expect(await readFile(second!.fullLogPath, "utf8")).toContain("ok");
+  });
+
   it("does not rerun with retries 0; check.retries overrides the option", async () => {
     const none = await runTier1Check(await flakyCheck("none"), dir, join(dir, "logs"));
     expect(none.passed).toBe(false);
