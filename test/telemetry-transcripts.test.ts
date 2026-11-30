@@ -65,6 +65,29 @@ describe("copyTranscripts", () => {
     expect((await events()).some((event) => event.kind === "transcript.rejected")).toBe(false);
   });
 
+  it("redacts the telemetry token and the OTLP headers value from a copy", async () => {
+    const token = "ab".repeat(32);
+    const headers = `x-loopsync-token=${token}`;
+    const path = join(projects, "p", "s2.jsonl");
+    await writeFile(
+      path,
+      `{"out":"LOOPSYNC_TELEMETRY_TOKEN=${token}"}\n{"out":"OTEL_EXPORTER_OTLP_HEADERS=${headers}"}\n`
+    );
+    const copied = await copyTranscripts(
+      ctx,
+      [{ sessionId: "s2", path, source: "transcript_path" }],
+      {
+        allowedRoots: [projects],
+        env: { LOOPSYNC_TELEMETRY_TOKEN: token, OTEL_EXPORTER_OTLP_HEADERS: headers },
+      }
+    );
+    expect(copied).toHaveLength(1);
+    const text = await readFile(copied[0] ?? "", "utf8");
+    expect(text).not.toContain(token);
+    expect(text).toContain("[REDACTED:telemetry-token]");
+    expect(text).toContain("[REDACTED:otlp-headers]");
+  });
+
   it("rejects a transcript outside the projects directory", async () => {
     const path = join(outside, "secret.jsonl");
     await writeFile(path, "private\n");

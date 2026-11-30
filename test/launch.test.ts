@@ -91,4 +91,31 @@ describe("launchHarness worker environment", () => {
     }
     expect(result.redactions).toBe(4);
   });
+
+  it("redacts a telemetry token split across two stdout chunks", async () => {
+    const logPath = join(dir, "worker.log");
+    const token = "fedcba9876543210".repeat(4);
+    const result = await launchHarness(
+      {
+        cmd: process.execPath,
+        args: [
+          "-e",
+          "const t = process.env.LOOPSYNC_TELEMETRY_TOKEN;" +
+            " require('node:fs').writeSync(1, 'tok=' + t.slice(0, 32));" +
+            " setTimeout(() => require('node:fs').writeSync(1, t.slice(32) + '\\n'), 200);",
+        ],
+        env: { LOOPSYNC_TELEMETRY_TOKEN: token },
+      },
+      { cwd: dir, prompt: "", mode: "work", timeoutSec: 10, mcpConfigDir: dir, logPath }
+    );
+
+    expect(result.exitCode).toBe(0);
+    const log = await readFile(logPath, "utf8");
+    for (const text of [result.stdout ?? "", log]) {
+      expect(text).not.toContain(token);
+      expect(text).not.toContain(token.slice(0, 32));
+      expect(text).not.toContain(token.slice(32));
+      expect(text).toContain("tok=[REDACTED:telemetry-token]");
+    }
+  });
 });

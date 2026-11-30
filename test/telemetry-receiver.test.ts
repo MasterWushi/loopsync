@@ -357,7 +357,26 @@ describe("telemetry receiver", () => {
       `POST /hook/T1/1 HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\n` +
         `x-loopsync-token: ${r.token}\r\ncontent-length: 100\r\n\r\n{"session_id":`
     );
+    await waitUntilRequestOpen(r);
     return { socket, closed };
+  }
+
+  /**
+   * Wait until the receiver holds the stalled request open: `flush()` waits on every request in
+   * progress, so it stops settling at once when the server has started to read the body.
+   */
+  async function waitUntilRequestOpen(r: TelemetryReceiver): Promise<void> {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      // Yield to the event loop so the server can read the socket.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const open = await Promise.race([
+        r.flush().then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 50)),
+      ]);
+      if (open) return;
+    }
+    throw new Error("the receiver never opened the stalled request");
   }
 
   it("uses a 10 s body timeout, a 15 s close cap, and 64 transcript paths", () => {
@@ -367,12 +386,20 @@ describe("telemetry receiver", () => {
   });
 
   it("answers 408 and closes the socket when a body stalls past the timeout", async () => {
-    const r = await start({ bodyTimeoutMs: 200 });
+    const r = await start({ bodyTimeoutMs: 400 });
+    const startedAt = Date.now();
     const { closed } = await stallMidBody(r);
     const response = await closed;
-    expect(response).toMatch(/^HTTP\/1\.1 408/);
+    const elapsed = Date.now() - startedAt;
+    expect(response).toMatch(/^HTTP\/1\.1 408 /);
+    // Only one response, and it is the 408 (not a 400 from the dropped socket).
+    expect(response.match(/HTTP\/1\.1 /g)).toHaveLength(1);
+    // The 408 comes at the body timeout, and the socket closes soon after it.
+    expect(elapsed).toBeGreaterThanOrEqual(350);
+    expect(elapsed).toBeLessThan(1300);
     await r.flush();
     expect(await readLines(stream("hooks"))).toEqual([]);
+    expect(r.transcripts("T1", 1)).toEqual([]);
   });
 
   it("close() settles within 15 s when a client stalls mid-body", async () => {
@@ -383,6 +410,26 @@ describe("telemetry receiver", () => {
     expect(Date.now() - startedAt).toBeLessThan(TELEMETRY_RECEIVER_CLOSE_TIMEOUT_MS);
     await closed;
   }, 20_000);
+
+  it("close() settles at the close cap while a client stalls mid-body", async () => {
+    // The body timeout is far away, so only the close cap can end close().
+    const r = await start({ bodyTimeoutMs: 10_000, closeTimeoutMs: 300 });
+    const { closed } = await stallMidBody(r);
+    let settled = false;
+    const startedAt = Date.now();
+    const closing = r.close().then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // Still open half way to the cap: close() waits on the stalled request.
+    expect(settled).toBe(false);
+    await closing;
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(280);
+    expect(elapsed).toBeLessThan(900);
+    // The cap also drops the stalled socket, with no 408 reply.
+    expect(await closed).toBe("");
+  });
 
   it("close() gives up at the close cap when an export forward hangs", async () => {
     const hanging = createServer(() => undefined);

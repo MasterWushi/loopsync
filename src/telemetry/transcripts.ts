@@ -1,7 +1,7 @@
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { redactSecretsCounted } from "../guards/circuit-breaker.js";
+import { redactWorkerOutput } from "../harnesses/launch.js";
 import { emitEvent, emitRedaction } from "./index.js";
 import { telemetryDirectory } from "./paths.js";
 import { appendTelemetry, type TelemetryContext } from "./writer.js";
@@ -73,13 +73,18 @@ async function realRoots(roots: readonly string[]): Promise<string[]> {
 export interface CopyTranscriptsOptions {
   /** Allowed transcript directories. Default: `claudeProjectsRoots()`. */
   readonly allowedRoots?: readonly string[];
+  /**
+   * Worker env. Its known secret values (the telemetry token, the full OTLP headers value)
+   * are replaced before the copy is written, as for worker stdout.
+   */
+  readonly env?: Record<string, string>;
 }
 
 /**
  * Copy each transcript, redacted, to `.loopsync/telemetry/<runId>/transcripts/`. A file that
  * cannot be read writes a `transcript.missing` event. A file whose real path is not inside an
  * allowed root (the Claude projects directories) writes a `transcript.rejected` event and is
- * skipped. Never throws. Returns the copied paths.
+ * skipped. Each copy is redacted with `redactWorkerOutput` and `options.env`. Never throws. Returns the copied paths.
  */
 export async function copyTranscripts(
   ctx: TelemetryContext,
@@ -116,7 +121,7 @@ export async function copyTranscripts(
       const directory = transcriptsDirectory(ctx.repoRoot, ctx.runId);
       await mkdir(directory, { recursive: true });
       const target = join(directory, transcriptFileName(ctx.taskId, ctx.attempt, transcript));
-      const { text: redacted, count } = redactSecretsCounted(text);
+      const { text: redacted, count } = redactWorkerOutput(text, options.env);
       await writeFile(target, redacted, { encoding: "utf8", mode: 0o600 });
       await emitRedaction(ctx, "telemetry.transcript", count);
       copied.push(target);

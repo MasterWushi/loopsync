@@ -169,7 +169,8 @@ async function recordClaudeAttempt(
   telemetry: ClaudeWorkerTelemetry,
   ctx: TelemetryContext,
   taskId: string,
-  result: HarnessResult
+  result: HarnessResult,
+  workerEnv?: Record<string, string>
 ): Promise<void> {
   if (ctx.enabled === false) {
     return;
@@ -199,7 +200,9 @@ async function recordClaudeAttempt(
       // Hooks may still be in flight when the worker exits.
       await receiver.flush();
       if (telemetry.content) {
-        await copyTranscripts(ctx, receiver.transcripts(taskId, attempt));
+        await copyTranscripts(ctx, receiver.transcripts(taskId, attempt), {
+          ...(workerEnv ? { env: workerEnv } : {}),
+        });
       }
     }
   } catch {
@@ -646,7 +649,13 @@ async function runWorkerAttempt(
     };
   }
   if (options.claudeTelemetry) {
-    await recordClaudeAttempt(options.claudeTelemetry, options.telemetry, entry.task.id, result);
+    await recordClaudeAttempt(
+      options.claudeTelemetry,
+      options.telemetry,
+      entry.task.id,
+      result,
+      telemetryLaunch.telemetryEnv
+    );
   }
   const outcome = await inspectWorker(entry, result, options);
   return pruned.warnings.length
