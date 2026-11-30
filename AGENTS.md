@@ -93,7 +93,7 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
 - Tier 1 retries: a failed, not timed-out check reruns up to `verification.tier1Retries` times
   (integer 0-3, default 1; per-check `retries` overrides it) and passes if a rerun passes. The
   result and the `verify.check` event have `attempts` (`exitCode`, `passed`, `durationMs`,
-  `failureHash` per run) and `flaky: true` when a failed run was followed by a pass. Checks run with
+  `failureHash`, `fullLogPath` per run) and `flaky: true` when a failed run was followed by a pass. Checks run with
   `NO_COLOR=1` and `FORCE_COLOR=0` unless `check.env` overrides them; ANSI escapes are stripped
   from captured output before redaction, logs, truncation, excerpts, and failure hashes.
 - Diff-size warning: `verify` adds a `warnings` entry (current and max values) when the run diff
@@ -101,7 +101,8 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   into its own `warnings`. The over-limit error names the base SHA, says the limit counts the whole
   run, and says to land the verified work and start a new run, or raise the limit in `loopsync.json`.
 - Saved worker refs: before `wave` deletes a worker branch it keeps the commits at
-  `refs/loopsync/<runId>/<taskId>/a<attempt>`. When good worker commits are lost to a candidate
+  `refs/loopsync/<runId>/<taskId>/a<n>[-N]` (an existing ref is never overwritten; the first free
+  `-2`, `-3`, ... suffix is used). When good worker commits are lost to a candidate
   reset, the task gets `savedRef` in `tasks.json`, and its next attempt cherry-picks them before
   the worker starts (the prompt says so; on conflict the worker starts clean and the prompt names
   the ref). Commits rejected for protected paths are kept but never reused. `clean` and `land`
@@ -111,7 +112,8 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
 - `.loopsync/telemetry/<run-id>/` — local telemetry (`src/telemetry/`). `events.jsonl` (loopsync
   actions: `action.call`, `wave.*`, `attempt.*`, `verify.check`, `guard.trip`, `redaction`, `retry`,
   `circuit.abort`, `judge.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`,
-  `telemetry.degraded`, `transcript.missing`) and
+  `telemetry.degraded`, `transcript.missing`; `wave.start` has `taskCount` and `attempts`, task id
+  to attempt number) and
   `outcomes.jsonl` (labels: `review`, `land`, `ci`, `judge_label`, `reverted`). Every record has `schema: 1`,
   `ts`, `runId`, `kind`, and `taskId`, `attempt`, `wave`, `gitSha` when known. `snapshot/` holds
   copies of `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/`, taken by `land` and
@@ -122,7 +124,8 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   totals, per-task attempts/cost/turns, retries, tools, denials, guard trips, failure hashes, API
   errors, and `missing` streams; `stats` (`since?`, `limit?`) aggregates all runs (pass@1, retry
   distribution, cost, top failure hashes, denials, landed, reverted) and appends one `reverted`
-  outcome per landed SHA reverted on the default branch. Readers skip bad lines into `skipped`.
+  outcome per landed SHA reverted on the default branch (only 7-40 hex SHAs; `newlyReverted`
+  lists only outcomes it wrote). Readers skip bad lines into `skipped`.
 - Claude worker telemetry (`wave` with harness `claude` only): `attempts.jsonl` (`attempt.metrics`
   parsed from stream-json), `otel.jsonl` (`otel.metric`, `otel.log`, `otel.span`), `hooks.jsonl`
   (`hook`), `raw/w<wave>-<taskId>-a<attempt>.stream.jsonl` (redacted stdout), and with
@@ -133,7 +136,13 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
   `--settings .loopsync/runs/<run-id>/telemetry/<taskId>-a<attempt>.settings.json` (mode 0600,
   14 HTTP hook events). `telemetry.export.endpoint` forwards OTLP bodies to `<endpoint>/v1/<signal>`;
   failures count in `wave.end` `exportErrors`. A bind failure writes `telemetry.degraded` and the
-  wave runs without OTLP/hooks; telemetry never fails a wave.
+  wave runs without OTLP/hooks; telemetry never fails a wave. Claude Code does not send the
+  SessionStart hook in `-p` mode.
+- OTel identity attributes (`user.email`, `user.account_uuid`, `user.id`, `organization.id`,
+  `src/telemetry/identity.ts`) become `hmac-sha256:<16 hex>` keyed with the per-repo salt
+  `.loopsync/telemetry/identity-salt` (32 random bytes, mode 0600, created once). The forwarded
+  export body is always hashed; `otel.jsonl` keeps raw values only with `telemetry.content: true`.
+- An open MCP server keeps the old loopsync version after `update` until its session restarts.
 - `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
   `.claude/skills/`; commit them so worktree workers can load them.
 - `.loopsync/` is always gitignored.

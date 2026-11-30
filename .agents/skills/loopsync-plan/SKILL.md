@@ -51,6 +51,9 @@ Produce a plan that a fresh-context worker can execute without this conversation
 
 5. Every task needs `id`, `wave`, `title`, `dependsOn`, `ownedPaths`, `status`,
    `attempts`, `failureHashes`, and `commitSha`. Use the defaults shown above.
+   Keep `title` short. Put longer worker instructions in the optional `description`
+   field; the worker gets it under the title in its prompt. The optional `subject`
+   is the Conventional Commit subject for the worker commit.
 6. `ownedPaths` must not overlap between tasks in the same wave. A later wave may
    extend paths owned by an earlier task it `dependsOn`.
 7. Add test work as tasks with their own `ownedPaths`. Do not rely on an implicit
@@ -65,5 +68,6 @@ Produce a plan that a fresh-context worker can execute without this conversation
 - Read-only: never edit product code, tests, SPEC.md, or check results.
 - `SPEC.md` is immutable after the run starts. Change tasks, not criteria.
 - Each acceptance criterion must map to at least one task. Name it in the task title.
-- Never place a protected path from `loopsync.json` in `ownedPaths`.
+- Never place a protected path from `loopsync.json` in `ownedPaths`, and never a glob
+  (for example `**` or `.github/**`) that covers one. `task` and `wave` reject such a task.
 - Prefer fewer, thicker tasks over many trivial ones. Keep each task under 25 turns.
