@@ -1,0 +1,69 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildClaudeArgv, writeClaudeMcpConfig } from "../src/harnesses/claude.js";
+import { buildCodexArgv } from "../src/harnesses/codex.js";
+import { makeTempDir, removeTempDir } from "./helpers.js";
+
+describe("harness launchers", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await makeTempDir("loopsync-harness-");
+  });
+
+  afterEach(async () => {
+    await removeTempDir(dir);
+  });
+
+  it("builds Claude Code argv exactly", () => {
+    const argv = buildClaudeArgv({
+      prompt: "do the task",
+      cwd: dir,
+      mcpConfigPath: "/tmp/loopsync-mcp.json",
+      maxTurns: 7,
+      maxBudgetUsd: 2.5,
+    });
+    expect(argv).toEqual([
+      "-p",
+      "do the task",
+      "--mcp-config",
+      "/tmp/loopsync-mcp.json",
+      "--permission-mode",
+      "dontAsk",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--max-turns",
+      "7",
+      "--max-budget-usd",
+      "2.5",
+    ]);
+  });
+
+  it("writes an MCP config pointing at loopsync-mcp", async () => {
+    const config = await writeClaudeMcpConfig({ directory: dir });
+    expect(config.path).toBe(join(dir, "loopsync-mcp.json"));
+    const parsed = JSON.parse(await readFile(config.path, "utf8"));
+    expect(parsed).toEqual({
+      mcpServers: { loopsync: { command: "loopsync-mcp", args: [] } },
+    });
+  });
+
+  it("builds Codex argv for writing and planning", () => {
+    expect(buildCodexArgv({ prompt: "do it", cwd: dir })).toEqual([
+      "exec",
+      "--sandbox",
+      "workspace-write",
+      "--json",
+      "do it",
+    ]);
+    expect(buildCodexArgv({ prompt: "plan it", cwd: dir, planning: true })).toEqual([
+      "exec",
+      "--sandbox",
+      "read-only",
+      "--json",
+      "plan it",
+    ]);
+  });
+});

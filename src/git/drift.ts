@@ -3,6 +3,28 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export async function gitOutput(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, { cwd, maxBuffer: 16 * 1024 * 1024 });
+  return stdout;
+}
+
+export async function currentHeadSha(cwd: string): Promise<string> {
+  return (await gitOutput(cwd, ["rev-parse", "HEAD"])).trim();
+}
+
+export async function currentBranchName(cwd: string): Promise<string> {
+  return (await gitOutput(cwd, ["branch", "--show-current"])).trim();
+}
+
+export async function refExists(cwd: string, ref: string): Promise<boolean> {
+  try {
+    await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface DriftReport {
   status: "clean" | "conflicted";
   treeOid?: string;

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Tier1Check } from "../adapters/detector.js";
+import { redactSecrets } from "../guards/circuit-breaker.js";
 
 export interface CommandResult {
   id: string;
@@ -68,11 +69,12 @@ export async function runTier1Check(
     child.on("close", async (code) => {
       clearTimeout(timer);
       const raw = chunks.join("");
-      await writeFile(fullLogPath, raw, "utf8");
+      const redacted = redactSecrets(raw);
+      await writeFile(fullLogPath, redacted, "utf8");
 
       const exitCode = code ?? 1;
       const passed = exitCode === 0;
-      const { truncated, excerpt } = truncateLoudly(raw, fullLogPath, maxChars);
+      const { truncated, excerpt } = truncateLoudly(redacted, fullLogPath, maxChars);
 
       resolve({
         id: check.id,

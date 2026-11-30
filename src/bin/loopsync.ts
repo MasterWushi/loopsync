@@ -1,0 +1,223 @@
+#!/usr/bin/env node
+import { z } from "zod";
+import { actions, getAction, type RegistryAction } from "../actions/registry.js";
+
+const VERSION = "0.1.0";
+
+interface ParsedCli {
+  command: string | null;
+  input: Record<string, unknown>;
+  json: boolean;
+  help: boolean;
+  version: boolean;
+}
+
+const KEY_ALIASES: Record<string, string> = {
+  run: "runId",
+  ref: "target",
+};
+
+function normalizeKey(raw: string): string {
+  const camel = raw.replace(/-([a-zA-Z0-9])/g, (_match, char: string) => char.toUpperCase());
+  return KEY_ALIASES[camel] ?? camel;
+}
+
+function parseArgv(argv: string[]): ParsedCli {
+  const parsed: ParsedCli = { command: null, input: {}, json: false, help: false, version: false };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--json") {
+      parsed.json = true;
+      continue;
+    }
+    if (arg === "--help" || arg === "-h") {
+      parsed.help = true;
+      continue;
+    }
+    if (arg === "--version" || arg === "-v") {
+      parsed.version = true;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      const equals = arg.indexOf("=");
+      if (equals >= 0) {
+        parsed.input[normalizeKey(arg.slice(2, equals))] = arg.slice(equals + 1);
+        continue;
+      }
+      const rawKey = arg.slice(2);
+      if (rawKey.startsWith("no-")) {
+        parsed.input[normalizeKey(rawKey.slice(3))] = false;
+        continue;
+      }
+      const next = argv[index + 1];
+      if (next !== undefined && !next.startsWith("-")) {
+        parsed.input[normalizeKey(rawKey)] = next;
+        index += 1;
+      } else {
+        parsed.input[normalizeKey(rawKey)] = true;
+      }
+      continue;
+    }
+    if (parsed.command === null) {
+      parsed.command = arg;
+      continue;
+    }
+    throw new Error(`Unexpected argument: ${arg}`);
+  }
+  return parsed;
+}
+
+function schemaKeys(action: RegistryAction): string[] {
+  const schema = action.inputSchema as z.ZodObject<z.ZodRawShape>;
+  return Object.keys(schema.shape ?? {});
+}
+
+function usage(): string {
+  const lines = [
+    `loopsync ${VERSION} — repo isolation, verification and GitHub lifecycle for coding agents`,
+    "",
+    "Usage: loopsync <command> [options] [--json]",
+    "",
+    "Commands:",
+  ];
+  for (const action of actions) {
+    lines.push(`  ${action.name.padEnd(8)} ${action.description}`);
+  }
+  lines.push("", "Global options:", "  --json      Print machine-readable JSON", "  --help      Show help");
+  return lines.join("\n");
+}
+
+function commandUsage(action: RegistryAction): string {
+  const keys = schemaKeys(action);
+  return [
+    `loopsync ${action.name} — ${action.description}`,
+    "",
+    keys.length > 0
+      ? `Options: ${keys.map((key) => `--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(", ")}`
+      : "Options: none",
+    "Add --json for machine-readable output.",
+  ].join("\n");
+}
+
+function formatHuman(value: unknown, indent = ""): string {
+  if (value === null || value === undefined) {
+    return `${indent}${String(value)}`;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return `${indent}[]`;
+    }
+    return value
+      .map((entry) =>
+        entry !== null && typeof entry === "object"
+          ? `${indent}-\n${formatHuman(entry, `${indent}  `)}`
+          : `${indent}- ${String(entry)}`
+      )
+      .join("\n");
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) {
+      return `${indent}{}`;
+    }
+    return entries
+      .map(([key, entry]) => {
+        if (entry !== null && typeof entry === "object") {
+          return `${indent}${key}:\n${formatHuman(entry, `${indent}  `)}`;
+        }
+        const text = String(entry);
+        return text.includes("\n")
+          ? `${indent}${key}:\n${text.split("\n").map((line) => `${indent}  ${line}`).join("\n")}`
+          : `${indent}${key}: ${text}`;
+      })
+      .join("\n");
+  }
+  return `${indent}${String(value)}`;
+}
+
+function resultFailed(result: unknown): boolean {
+  if (!result || typeof result !== "object") {
+    return false;
+  }
+  const record = result as Record<string, unknown>;
+  if (record.passed === false || record.ok === false) {
+    return true;
+  }
+  return record.status === "conflicted";
+}
+
+function errorExitCode(error: unknown): number {
+  if (error && typeof error === "object" && "exitCode" in error) {
+    const code = (error as { exitCode?: unknown }).exitCode;
+    if (typeof code === "number" && Number.isInteger(code) && code > 0) {
+      return code;
+    }
+  }
+  return 1;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function main(argv: string[]): Promise<number> {
+  const parsed = parseArgv(argv);
+
+  if (parsed.version) {
+    console.log(VERSION);
+    return 0;
+  }
+  if (parsed.command === null) {
+    console.log(usage());
+    return parsed.help ? 0 : 1;
+  }
+
+  const action = getAction(parsed.command);
+  if (!action) {
+    console.error(`Unknown command: ${parsed.command}`);
+    console.error(usage());
+    return 2;
+  }
+  if (parsed.help) {
+    console.log(commandUsage(action));
+    return 0;
+  }
+
+  const validated = action.inputSchema.safeParse(parsed.input);
+  if (!validated.success) {
+    console.error(`Invalid arguments for ${action.name}:`);
+    for (const issue of validated.error.issues) {
+      console.error(`  - ${issue.path.join(".") || "<root>"}: ${issue.message}`);
+    }
+    return 2;
+  }
+
+  const repoRoot = process.env.LOOPSYNC_REPO_ROOT || process.cwd();
+  const result = await action.handler(validated.data, { repoRoot });
+
+  if (parsed.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(formatHuman(result));
+  }
+  return resultFailed(result) ? 1 : 0;
+}
+
+main(process.argv.slice(2))
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((error: unknown) => {
+    if (process.argv.includes("--json")) {
+      console.error(
+        JSON.stringify(
+          { ok: false, error: errorMessage(error), exitCode: errorExitCode(error) },
+          null,
+          2
+        )
+      );
+    } else {
+      console.error(`loopsync: ${errorMessage(error)}`);
+    }
+    process.exitCode = errorExitCode(error);
+  });

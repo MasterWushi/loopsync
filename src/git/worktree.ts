@@ -1,0 +1,184 @@
+import { execFile } from "node:child_process";
+import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export class WorktreeGuardError extends Error {
+  readonly exitCode = 1;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "WorktreeGuardError";
+  }
+}
+
+export interface WorktreeInfo {
+  path: string;
+  branch: string;
+  baseRef: string;
+  baseSha: string;
+}
+
+async function runGit(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, { cwd, maxBuffer: 16 * 1024 * 1024 });
+  return stdout;
+}
+
+/** `owner:branch` -> `branch`; also trims whitespace. */
+export function stripOwnerPrefix(branch: string): string {
+  const trimmed = branch.trim();
+  const separator = trimmed.indexOf(":");
+  return separator >= 0 ? trimmed.slice(separator + 1).trim() : trimmed;
+}
+
+export function assertNonEmptyBranch(branch: string, context = "branch"): string {
+  const normalized = stripOwnerPrefix(branch);
+  if (!normalized) {
+    throw new WorktreeGuardError(
+      `Refusing to continue: ${context} is empty. Detached HEAD or missing --head filter would drop safety checks.`
+    );
+  }
+  return normalized;
+}
+
+function assertSafeSegment(value: string, label: string): string {
+  if (!value || value === "." || value === ".." || !/^[A-Za-z0-9._-]+$/.test(value)) {
+    throw new WorktreeGuardError(
+      `${label} must match [A-Za-z0-9._-]+ (got ${JSON.stringify(value)})`
+    );
+  }
+  return value;
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function hasRemote(repoRoot: string, remote: string): Promise<boolean> {
+  try {
+    const remotes = await runGit(repoRoot, ["remote"]);
+    return remotes.split("\n").map((line) => line.trim()).includes(remote);
+  } catch {
+    return false;
+  }
+}
+
+async function branchExists(repoRoot: string, branch: string): Promise<boolean> {
+  try {
+    await runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Ensure the runtime directory is ignored in the primary repo's `.gitignore`. */
+export async function ensureLoopsyncGitignored(repoRoot: string): Promise<void> {
+  const gitignorePath = join(repoRoot, ".gitignore");
+  let content = "";
+  try {
+    content = await readFile(gitignorePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  const ignored = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .some((line) => line === ".loopsync/" || line === ".loopsync" || line === "/.loopsync/");
+  if (ignored) {
+    return;
+  }
+  const separator = content.length > 0 && !content.endsWith("\n") ? "\n" : "";
+  await writeFile(gitignorePath, `${content}${separator}.loopsync/\n`, "utf8");
+}
+
+/**
+ * Create an isolated worktree at `.loopsync/worktrees/<runId>` from `baseRef`.
+ * Fetches `origin` first when the repo has one, and configures zdiff3 + rerere.
+ */
+export async function createWorktree(
+  repoRoot: string,
+  branchName: string,
+  baseRef: string,
+  runId: string
+): Promise<WorktreeInfo> {
+  const branch = assertNonEmptyBranch(branchName, "worktree branch");
+  const safeRunId = assertSafeSegment(runId, "runId");
+  const safeBaseRef = baseRef.trim();
+  if (!safeBaseRef) {
+    throw new WorktreeGuardError("createWorktree requires a non-empty baseRef");
+  }
+
+  if (await hasRemote(repoRoot, "origin")) {
+    const fetchRef = safeBaseRef.startsWith("origin/")
+      ? safeBaseRef.slice("origin/".length)
+      : safeBaseRef;
+    await runGit(repoRoot, ["fetch", "origin", fetchRef]);
+  }
+
+  const baseSha = (await runGit(repoRoot, ["rev-parse", safeBaseRef])).trim();
+  if (!baseSha) {
+    throw new WorktreeGuardError(`Could not resolve baseRef ${safeBaseRef}`);
+  }
+
+  await ensureLoopsyncGitignored(repoRoot);
+  const worktreePath = join(repoRoot, ".loopsync", "worktrees", safeRunId);
+  await mkdir(join(repoRoot, ".loopsync", "worktrees"), { recursive: true });
+
+  if (await pathExists(worktreePath)) {
+    throw new WorktreeGuardError(`Worktree path already exists: ${worktreePath}`);
+  }
+
+  if (await branchExists(repoRoot, branch)) {
+    await runGit(repoRoot, ["worktree", "add", worktreePath, branch]);
+  } else {
+    await runGit(repoRoot, ["worktree", "add", "-b", branch, worktreePath, baseSha]);
+  }
+
+  await runGit(worktreePath, ["config", "merge.conflictStyle", "zdiff3"]);
+  await runGit(worktreePath, ["config", "rerere.enabled", "true"]);
+
+  return { path: worktreePath, branch, baseRef: safeBaseRef, baseSha };
+}
+
+/** Assert that `cwd` is the root of the expected worktree (workers must not escape). */
+export async function assertInsideWorktree(
+  cwd: string,
+  expectedWorktreePath: string
+): Promise<void> {
+  const toplevel = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
+  if (!toplevel) {
+    throw new WorktreeGuardError(`No git toplevel found for ${cwd}`);
+  }
+  const [actual, expected] = await Promise.all([
+    realpath(resolve(toplevel)),
+    realpath(resolve(expectedWorktreePath)),
+  ]);
+  if (actual !== expected) {
+    throw new WorktreeGuardError(
+      `Refusing to operate outside the run worktree: cwd resolves to ${actual}, expected ${expected}`
+    );
+  }
+}
+
+export async function removeWorktree(
+  repoRoot: string,
+  worktreePath: string,
+  force = false
+): Promise<void> {
+  const args = ["worktree", "remove"];
+  if (force) {
+    args.push("--force");
+  }
+  args.push(worktreePath);
+  await runGit(repoRoot, args);
+}

@@ -1,0 +1,35 @@
+import type { z } from "zod";
+import type { ActionContext, ActionDefinition } from "./define-action.js";
+import { probeAction } from "./probe.js";
+import { startAction } from "./start.js";
+import { verifyAction } from "./verify.js";
+import { driftAction } from "./drift.js";
+import { prAction } from "./pr.js";
+
+export type RegistryAction = ActionDefinition<z.ZodTypeAny, unknown>;
+
+function asRegistryAction(action: {
+  name: string;
+  description: string;
+  inputSchema: z.ZodTypeAny;
+  handler: (input: never, ctx: ActionContext) => Promise<unknown>;
+}): RegistryAction {
+  return action as unknown as RegistryAction;
+}
+
+/** Single source of truth for CLI and MCP exposure. Order is user-facing help order. */
+export const actions: readonly RegistryAction[] = [
+  asRegistryAction(probeAction),
+  asRegistryAction(startAction),
+  asRegistryAction(verifyAction),
+  asRegistryAction(driftAction),
+  asRegistryAction(prAction),
+];
+
+export function getAction(name: string): RegistryAction | undefined {
+  return actions.find((action) => action.name === name);
+}
+
+export function actionNames(): string[] {
+  return actions.map((action) => action.name);
+}

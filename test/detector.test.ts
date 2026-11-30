@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  DEFAULT_LOOPSYNC_CONFIG,
+  detectProject,
+  findLoopsyncConfig,
+  loadLoopsyncConfig,
+} from "../src/adapters/detector.js";
+import { makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
+
+const pkgWithScripts = JSON.stringify({
+  name: "fixture",
+  scripts: {
+    "format:check": "prettier --check .",
+    lint: "eslint .",
+    typecheck: "tsc --noEmit",
+    test: "vitest run",
+    build: "tsc",
+  },
+});
+
+describe("detectProject", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await makeTempDir("loopsync-detect-");
+  });
+
+  afterEach(async () => {
+    await removeTempDir(dir);
+  });
+
+  it("detects a pnpm Node project", async () => {
+    await writeFixture(dir, "package.json", pkgWithScripts);
+    await writeFixture(dir, "pnpm-lock.yaml", "");
+    const detected = await detectProject(dir);
+    expect(detected.ecosystem).toBe("node");
+    expect(detected.packageManager).toBe("pnpm");
+    expect(detected.checks.map((check) => check.id)).toEqual([
+      "format",
+      "lint",
+      "typecheck",
+      "test",
+      "build",
+    ]);
+    expect(detected.checks.find((check) => check.id === "test")?.cmd).toBe("pnpm test");
+  });
+
+  it("detects a plain npm Node project", async () => {
+    await writeFixture(dir, "package.json", pkgWithScripts);
+    const detected = await detectProject(dir);
+    expect(detected.packageManager).toBe("npm run");
+    expect(detected.checks.find((check) => check.id === "test")?.cmd).toBe("npm run test");
+  });
+
+  it("detects bun from bun.lock", async () => {
+    await writeFixture(dir, "package.json", pkgWithScripts);
+    await writeFixture(dir, "bun.lock", "");
+    const detected = await detectProject(dir);
+    expect(detected.packageManager).toBe("bun");
+    expect(detected.checks.find((check) => check.id === "lint")?.cmd).toBe("bun lint");
+  });
+
+  it("detects yarn from yarn.lock", async () => {
+    await writeFixture(dir, "package.json", pkgWithScripts);
+    await writeFixture(dir, "yarn.lock", "");
+    const detected = await detectProject(dir);
+    expect(detected.packageManager).toBe("yarn");
+  });
+
+  it("detects Python with and without uv", async () => {
+    await writeFixture(dir, "pyproject.toml", "[project]\nname = \"x\"\n");
+    expect((await detectProject(dir)).ecosystem).toBe("python");
+    await writeFixture(dir, "uv.lock", "");
+    const withUv = await detectProject(dir);
+    expect(withUv.packageManager).toBe("uv");
+    expect(withUv.checks[0]?.cmd).toBe("uv run ruff check .");
+  });
+
+  it("detects Rust", async () => {
+    await writeFixture(dir, "Cargo.toml", "[package]\nname = \"x\"\n");
+    const detected = await detectProject(dir);
+    expect(detected.ecosystem).toBe("rust");
+    expect(detected.packageManager).toBe("cargo");
+  });
+
+  it("detects Go", async () => {
+    await writeFixture(dir, "go.mod", "module example.com/x\n");
+    const detected = await detectProject(dir);
+    expect(detected.ecosystem).toBe("go");
+    expect(detected.checks.map((check) => check.id)).toEqual(["lint", "test"]);
+  });
+
+  it("falls back to Make", async () => {
+    await writeFixture(dir, "Makefile", "test:\n\techo ok\n");
+    const detected = await detectProject(dir);
+    expect(detected.ecosystem).toBe("make");
+    expect(detected.checks).toEqual([
+      { id: "test", cmd: "make test", timeoutSec: 300, required: true },
+    ]);
+  });
+
+  it("lets loopsync.json override detection", async () => {
+    await writeFixture(dir, "package.json", pkgWithScripts);
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({
+        verification: {
+          tier1: [{ id: "custom", cmd: "echo custom", timeoutSec: 9, required: true }],
+        },
+      })
+    );
+    const detected = await detectProject(dir);
+    expect(detected.ecosystem).toBe("custom");
+    expect(detected.checks).toEqual([
+      { id: "custom", cmd: "echo custom", timeoutSec: 9, required: true },
+    ]);
+    expect(detected.configPath).toBe(`${dir}/loopsync.json`);
+  });
+
+  it("lets loopsync.yaml override detection", async () => {
+    await writeFixture(dir, "package.json", pkgWithScripts);
+    await writeFixture(
+      dir,
+      "loopsync.yaml",
+      [
+        "version: 1",
+        "verification:",
+        "  tier1:",
+        "    - id: yaml-lint",
+        "      cmd: echo yaml",
+        "      timeoutSec: 11",
+        "      required: false",
+      ].join("\n")
+    );
+    const detected = await detectProject(dir);
+    expect(detected.ecosystem).toBe("custom");
+    expect(detected.checks).toEqual([
+      { id: "yaml-lint", cmd: "echo yaml", timeoutSec: 11, required: false },
+    ]);
+  });
+
+  it("prefers loopsync.json when both config files exist", async () => {
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({ verification: { tier1: [{ id: "json", cmd: "echo json" }] } })
+    );
+    await writeFixture(
+      dir,
+      "loopsync.yaml",
+      "verification:\n  tier1:\n    - id: yaml\n      cmd: echo yaml\n"
+    );
+    const found = await findLoopsyncConfig(dir);
+    expect(found?.format).toBe("json");
+    const detected = await detectProject(dir);
+    expect(detected.checks[0]?.id).toBe("json");
+  });
+
+  it("fills config defaults and normalizes check defaults", async () => {
+    await writeFixture(
+      dir,
+      "loopsync.yaml",
+      "guards:\n  maxDiffFiles: 7\nverification:\n  tier1:\n    - id: t\n      cmd: echo t\n"
+    );
+    const config = await loadLoopsyncConfig(dir);
+    expect(config).not.toBeNull();
+    expect(config?.project.defaultBranch).toBe("main");
+    expect(config?.guards.maxDiffFiles).toBe(7);
+    expect(config?.guards.maxDiffLines).toBe(2500);
+    expect(config?.guards.protectedPaths).toContain(".github/workflows/**");
+    expect(config?.verification.tier1[0]).toEqual({
+      id: "t",
+      cmd: "echo t",
+      timeoutSec: 180,
+      required: true,
+    });
+    expect(config?.circuitBreakers.toolOutputMaxChars).toBe(4000);
+  });
+
+  it("returns null when no config exists", async () => {
+    expect(await loadLoopsyncConfig(dir)).toBeNull();
+    expect(DEFAULT_LOOPSYNC_CONFIG.guards.maxDiffFiles).toBe(40);
+  });
+
+  it("rejects invalid config", async () => {
+    await writeFixture(dir, "loopsync.json", JSON.stringify({ guards: { maxDiffFiles: -1 } }));
+    await expect(loadLoopsyncConfig(dir)).rejects.toThrow(/Invalid loopsync config/);
+  });
+});

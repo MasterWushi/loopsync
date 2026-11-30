@@ -1,0 +1,403 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { z } from "zod";
+import { redactSecrets } from "../guards/circuit-breaker.js";
+
+export const taskStatusSchema = z.enum([
+  "pending",
+  "in_progress",
+  "completed",
+  "failed",
+  "blocked",
+  "skipped",
+]);
+
+export const taskSchema = z.object({
+  id: z.string().min(1),
+  wave: z.number().int().nonnegative().default(0),
+  title: z.string().min(1),
+  dependsOn: z.array(z.string()).default([]),
+  ownedPaths: z.array(z.string()).default([]),
+  status: taskStatusSchema.default("pending"),
+  attempts: z.number().int().nonnegative().default(0),
+  failureHashes: z.array(z.string()).default([]),
+  commitSha: z.string().nullable().default(null),
+});
+
+export const runBudgetSchema = z.object({
+  maxTurnsPerTask: z.number().int().positive().default(25),
+  maxTaskWallClockSec: z.number().int().positive().default(900),
+  maxRunWallClockSec: z.number().int().positive().default(3600),
+  maxRunUsd: z.number().nonnegative().default(15),
+});
+
+export const tasksJsonSchema = z.object({
+  runId: z.string().min(1),
+  specSha256: z.string().default(""),
+  baseBranch: z.string().min(1).default("main"),
+  currentWave: z.number().int().nonnegative().default(0),
+  budget: runBudgetSchema.default({}),
+  tasks: z.array(taskSchema).default([]),
+});
+
+export const runStatusSchema = z.enum([
+  "initialized",
+  "running",
+  "verified",
+  "pr_open",
+  "failed",
+]);
+
+export const runStateSchema = z.object({
+  runId: z.string().min(1),
+  issueNumber: z.number().int().positive().optional(),
+  baseBranch: z.string().min(1).default("main"),
+  baseSha: z.string().default(""),
+  worktreePath: z.string().default(""),
+  specSha256: z.string().optional(),
+  status: runStatusSchema.default("initialized"),
+  currentWave: z.number().int().nonnegative().default(0),
+  createdAt: z.string().default(() => new Date().toISOString()),
+  updatedAt: z.string().default(() => new Date().toISOString()),
+});
+
+export const driftReceiptSchema = z.object({
+  status: z.enum(["clean", "conflicted", "skipped"]),
+  targetRef: z.string().optional(),
+  conflictedFiles: z.array(z.string()).default([]),
+  treeOid: z.string().optional(),
+  reason: z.string().optional(),
+});
+
+export const tier1ReceiptEntrySchema = z.object({
+  id: z.string(),
+  cmd: z.string(),
+  exitCode: z.number().int(),
+  passed: z.boolean(),
+  durationMs: z.number().nonnegative(),
+  truncated: z.boolean().default(false),
+  excerpt: z.string().default(""),
+  fullLogPath: z.string().default(""),
+  failureHash: z.string().optional(),
+});
+
+export const guardReceiptSchema = z.object({
+  ok: z.boolean(),
+  changedFiles: z.array(z.string()).default([]),
+  totalFiles: z.number().int().nonnegative().default(0),
+  totalLines: z.number().int().nonnegative().default(0),
+  violations: z.array(z.string()).default([]),
+  skippedReason: z.string().optional(),
+});
+
+export const receiptSchema = z.object({
+  sha: z.string().min(1),
+  runId: z.string().default(""),
+  createdAt: z.string().default(() => new Date().toISOString()),
+  passed: z.boolean(),
+  drift: driftReceiptSchema,
+  tier1: z.array(tier1ReceiptEntrySchema).default([]),
+  guard: guardReceiptSchema.optional(),
+  baseSha: z.string().optional(),
+});
+
+export type TaskStatus = z.infer<typeof taskStatusSchema>;
+export type Task = z.infer<typeof taskSchema>;
+export type TasksJson = z.infer<typeof tasksJsonSchema>;
+export type RunState = z.infer<typeof runStateSchema>;
+export type VerificationReceipt = z.infer<typeof receiptSchema>;
+
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+function assertSafeSegment(value: string, label: string): string {
+  if (!value || value === "." || value === ".." || !SAFE_SEGMENT.test(value)) {
+    throw new Error(`${label} must match [A-Za-z0-9._-]+ (got ${JSON.stringify(value)})`);
+  }
+  return value;
+}
+
+export function runsRoot(repoRoot: string): string {
+  return join(repoRoot, ".loopsync", "runs");
+}
+
+export function runDirectory(repoRoot: string, runId: string): string {
+  return join(runsRoot(repoRoot), assertSafeSegment(runId, "runId"));
+}
+
+export function tasksPath(repoRoot: string, runId: string): string {
+  return join(runDirectory(repoRoot, runId), "tasks.json");
+}
+
+export function statePath(repoRoot: string, runId: string): string {
+  return join(runDirectory(repoRoot, runId), "state.json");
+}
+
+export function executionPath(repoRoot: string, runId: string): string {
+  return join(runDirectory(repoRoot, runId), "EXECUTION.md");
+}
+
+export function logsDir(repoRoot: string, runId: string): string {
+  return join(runDirectory(repoRoot, runId), "logs");
+}
+
+export function receiptPath(repoRoot: string, runId: string, sha: string): string {
+  return join(runDirectory(repoRoot, runId), "receipts", `${assertSafeSegment(sha, "sha")}.json`);
+}
+
+/** Write to a sibling temp file, then rename. Never leaves a partially-written target. */
+export async function writeFileAtomic(target: string, contents: string): Promise<void> {
+  const dir = dirname(target);
+  await mkdir(dir, { recursive: true });
+  const temp = join(dir, `.${basename(target)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    await writeFile(temp, contents, "utf8");
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+export async function readJsonFile<S extends z.ZodTypeAny>(
+  filePath: string,
+  schema: S
+): Promise<z.infer<S>> {
+  const raw = await readFile(filePath, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid JSON in ${filePath}: ${reason}`);
+  }
+  const result = schema.safeParse(parsed);
+  if (!result.success) {
+    const issues = result.error.issues
+      .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid data in ${filePath}: ${issues}`);
+  }
+  return result.data;
+}
+
+export async function writeJsonAtomic(
+  filePath: string,
+  value: unknown,
+  options: { redact?: boolean } = {}
+): Promise<void> {
+  const json = `${JSON.stringify(value, null, 2)}\n`;
+  await writeFileAtomic(filePath, options.redact ? redactSecrets(json) : json);
+}
+
+export async function writeTasks(
+  repoRoot: string,
+  runId: string,
+  tasks: TasksJson
+): Promise<string> {
+  const parsed = tasksJsonSchema.parse(tasks);
+  const target = tasksPath(repoRoot, runId);
+  await writeJsonAtomic(target, parsed);
+  return target;
+}
+
+export async function readTasks(repoRoot: string, runId: string): Promise<TasksJson> {
+  return readJsonFile(tasksPath(repoRoot, runId), tasksJsonSchema);
+}
+
+export async function writeRunState(
+  repoRoot: string,
+  runId: string,
+  state: RunState
+): Promise<string> {
+  const parsed = runStateSchema.parse(state);
+  const target = statePath(repoRoot, runId);
+  await writeJsonAtomic(target, parsed);
+  return target;
+}
+
+export async function readRunState(repoRoot: string, runId: string): Promise<RunState> {
+  return readJsonFile(statePath(repoRoot, runId), runStateSchema);
+}
+
+export async function writeReceipt(
+  repoRoot: string,
+  runId: string,
+  receipt: VerificationReceipt
+): Promise<string> {
+  const parsed = receiptSchema.parse(receipt);
+  const target = receiptPath(repoRoot, runId, parsed.sha);
+  await writeJsonAtomic(target, parsed, { redact: true });
+  return target;
+}
+
+export async function readReceipt(
+  repoRoot: string,
+  runId: string,
+  sha: string
+): Promise<VerificationReceipt | null> {
+  try {
+    return await readJsonFile(receiptPath(repoRoot, runId, sha), receiptSchema);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function listRunIds(repoRoot: string): Promise<string[]> {
+  try {
+    const entries = await readdir(runsRoot(repoRoot), { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
+}
+
+/** Find a passing receipt for `sha`, optionally restricted to one run. */
+export async function findPassingReceipt(
+  repoRoot: string,
+  sha: string,
+  runId?: string
+): Promise<VerificationReceipt | null> {
+  const candidates = runId ? [assertSafeSegment(runId, "runId")] : await listRunIds(repoRoot);
+  for (const candidate of candidates) {
+    let names: string[];
+    try {
+      names = await readdir(join(runDirectory(repoRoot, candidate), "receipts"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        continue;
+      }
+      throw error;
+    }
+    for (const name of names.filter((entry) => entry.endsWith(".json")).sort()) {
+      try {
+        const receipt = await readJsonFile(
+          join(runDirectory(repoRoot, candidate), "receipts", name),
+          receiptSchema
+        );
+        if (receipt.passed && (receipt.sha === sha || receipt.sha.startsWith(sha))) {
+          return receipt;
+        }
+      } catch {
+        // Ignore malformed receipts; a corrupt receipt must never authorize a PR.
+      }
+    }
+  }
+  return null;
+}
+
+function markdownCell(value: unknown): string {
+  return String(value ?? "")
+    .replace(/\|/g, "\\|")
+    .replace(/\r?\n/g, " ")
+    .trim();
+}
+
+export function renderExecutionMd(tasks: TasksJson): string {
+  const parsed = tasksJsonSchema.parse(tasks);
+  const completed = parsed.tasks.filter((task) => task.status === "completed").length;
+  const lines: string[] = [
+    `# EXECUTION — ${parsed.runId}`,
+    "",
+    `- Spec SHA-256: \`${parsed.specSha256 || "unknown"}\``,
+    `- Base branch: \`${parsed.baseBranch}\``,
+    `- Current wave: ${parsed.currentWave}`,
+    `- Progress: ${completed}/${parsed.tasks.length} tasks completed`,
+    `- Budget: ${parsed.budget.maxTurnsPerTask} turns/task, ` +
+      `${parsed.budget.maxTaskWallClockSec}s/task, ` +
+      `${parsed.budget.maxRunWallClockSec}s/run, $${parsed.budget.maxRunUsd}/run`,
+    "",
+    "This file is a projection of `tasks.json`. Edit `tasks.json`; re-render this file.",
+    "",
+  ];
+
+  if (parsed.tasks.length === 0) {
+    lines.push("_No tasks yet._", "");
+    return redactSecrets(lines.join("\n"));
+  }
+
+  const waves = [...new Set(parsed.tasks.map((task) => task.wave))].sort((a, b) => a - b);
+  for (const wave of waves) {
+    lines.push(`## Wave ${wave}`, "");
+    lines.push(
+      "| Task | Title | Status | Depends on | Owned paths | Attempts | Commit |",
+      "| :--- | :--- | :--- | :--- | :--- | ---: | :--- |"
+    );
+    for (const task of parsed.tasks.filter((entry) => entry.wave === wave)) {
+      lines.push(
+        `| ${markdownCell(task.id)} | ${markdownCell(task.title)} | ${markdownCell(task.status)} | ` +
+          `${markdownCell(task.dependsOn.join(", ") || "—")} | ` +
+          `${markdownCell(task.ownedPaths.join(", ") || "—")} | ${task.attempts} | ` +
+          `${markdownCell(task.commitSha ?? "—")} |`
+      );
+    }
+    lines.push("");
+  }
+  return redactSecrets(lines.join("\n"));
+}
+
+export async function writeExecutionMd(
+  repoRoot: string,
+  runId: string,
+  tasks: TasksJson
+): Promise<string> {
+  const target = executionPath(repoRoot, runId);
+  await writeFileAtomic(target, renderExecutionMd(tasks));
+  return target;
+}
+
+export function renderReceiptMarkdown(receipt: VerificationReceipt): string {
+  const parsed = receiptSchema.parse(receipt);
+  const drift =
+    parsed.drift.status === "conflicted"
+      ? `conflicted (${parsed.drift.conflictedFiles.join(", ") || "unknown files"})`
+      : parsed.drift.status === "skipped"
+        ? `skipped (${parsed.drift.reason ?? "no ref"})`
+        : `clean (${parsed.drift.targetRef ?? "target"})`;
+
+  const lines: string[] = [
+    "| Field | Value |",
+    "| :--- | :--- |",
+    `| Commit | \`${markdownCell(parsed.sha)}\` |`,
+    `| Created | ${markdownCell(parsed.createdAt)} |`,
+    `| Drift | ${markdownCell(drift)} |`,
+    `| Overall | ${parsed.passed ? "PASS" : "FAIL"} |`,
+    "",
+    "| Check | Command | Exit | Result | Duration | Failure hash | Log |",
+    "| :--- | :--- | ---: | :--- | ---: | :--- | :--- |",
+  ];
+
+  if (parsed.tier1.length === 0) {
+    lines.push("| _none_ | — | — | — | — | — | — |");
+  }
+  for (const check of parsed.tier1) {
+    lines.push(
+      `| ${markdownCell(check.id)} | \`${markdownCell(check.cmd)}\` | ${check.exitCode} | ` +
+        `${check.passed ? "pass" : "fail"} | ${Math.round(check.durationMs)}ms | ` +
+        `${markdownCell(check.failureHash ?? "—")} | \`${markdownCell(check.fullLogPath)}\` |`
+    );
+  }
+
+  if (parsed.guard) {
+    lines.push(
+      "",
+      `Diff guard: ${parsed.guard.ok ? "pass" : "fail"} ` +
+        `(${parsed.guard.totalFiles} files, ${parsed.guard.totalLines} lines)`
+    );
+    for (const violation of parsed.guard.violations) {
+      lines.push(`- ${violation}`);
+    }
+  }
+
+  lines.push("");
+  return redactSecrets(lines.join("\n"));
+}

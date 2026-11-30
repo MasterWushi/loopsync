@@ -1,0 +1,87 @@
+import { access, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  assertInsideWorktree,
+  assertNonEmptyBranch,
+  createWorktree,
+  removeWorktree,
+  stripOwnerPrefix,
+} from "../src/git/worktree.js";
+import {
+  git,
+  gitCommit,
+  initRepo,
+  makeTempDir,
+  removeTempDir,
+  writeFixture,
+} from "./helpers.js";
+
+describe("worktree lifecycle", () => {
+  let base: string;
+  let repo: string;
+  let origin: string;
+
+  beforeEach(async () => {
+    base = await makeTempDir("loopsync-worktree-");
+    origin = join(base, "origin.git");
+    await git(base, ["init", "--bare", origin]);
+
+    repo = join(base, "repo");
+    await initRepo(repo);
+    await writeFixture(repo, "README.md", "hello\n");
+    await git(repo, ["add", "-A"]);
+    await gitCommit(repo, "base");
+    await git(repo, ["remote", "add", "origin", origin]);
+    await git(repo, ["push", "-u", "origin", "main"]);
+  });
+
+  afterEach(async () => {
+    await removeTempDir(base);
+  });
+
+  it("creates an isolated worktree with zdiff3 and rerere", async () => {
+    const info = await createWorktree(repo, "loopsync/issue-9", "origin/main", "run-1");
+    expect(info.path).toBe(join(repo, ".loopsync", "worktrees", "run-1"));
+    expect(info.branch).toBe("loopsync/issue-9");
+    expect(info.baseSha).toBe((await git(repo, ["rev-parse", "origin/main"])).trim());
+
+    await access(info.path);
+    expect((await git(info.path, ["config", "merge.conflictStyle"])).trim()).toBe("zdiff3");
+    expect((await git(info.path, ["config", "rerere.enabled"])).trim()).toBe("true");
+
+    const gitignore = await readFile(join(repo, ".gitignore"), "utf8");
+    expect(gitignore.split("\n")).toContain(".loopsync/");
+
+    await expect(assertInsideWorktree(info.path, info.path)).resolves.toBeUndefined();
+    await expect(assertInsideWorktree(repo, info.path)).rejects.toThrow(
+      /Refusing to operate outside the run worktree/
+    );
+
+    await removeWorktree(repo, info.path);
+    await expect(access(info.path)).rejects.toThrow();
+  });
+
+  it("reuses an existing branch", async () => {
+    await git(repo, ["branch", "feature"]);
+    const info = await createWorktree(repo, "feature", "origin/main", "run-2");
+    expect(info.branch).toBe("feature");
+    await removeWorktree(repo, info.path);
+  });
+
+  it("rejects unsafe branch and run identifiers", async () => {
+    await expect(createWorktree(repo, "owner:", "origin/main", "run-3")).rejects.toThrow(
+      /branch is empty/
+    );
+    await expect(createWorktree(repo, "loopsync/x", "origin/main", "../escape")).rejects.toThrow(
+      /runId must match/
+    );
+  });
+
+  it("strips owner prefixes and rejects empty branches", () => {
+    expect(stripOwnerPrefix("octocat:feature/x")).toBe("feature/x");
+    expect(stripOwnerPrefix("  feature/x  ")).toBe("feature/x");
+    expect(() => assertNonEmptyBranch("")).toThrow(/empty/);
+    expect(assertNonEmptyBranch("owner:feature")).toBe("feature");
+  });
+});

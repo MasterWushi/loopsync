@@ -1,17 +1,85 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
 
-export interface Tier1Check {
-  id: string;
-  cmd: string;
-  timeoutSec: number;
-  required: boolean;
+export const tier1CheckSchema = z.object({
+  id: z.string().min(1),
+  cmd: z.string().min(1),
+  timeoutSec: z.number().int().positive().default(180),
+  required: z.boolean().default(true),
+});
+
+export type Tier1Check = z.infer<typeof tier1CheckSchema>;
+
+export const DEFAULT_PROTECTED_PATHS = [
+  ".github/workflows/**",
+  "infra/terraform/**",
+  "**/migrations/**",
+  "loopsync.json",
+  "INVARIANTS.md",
+] as const;
+
+export const DEFAULT_LOCKFILES = [
+  "pnpm-lock.yaml",
+  "package-lock.json",
+  "Cargo.lock",
+  "uv.lock",
+] as const;
+
+export const loopsyncConfigSchema = z.object({
+  $schema: z.string().optional(),
+  version: z.number().int().positive().default(1),
+  project: z
+    .object({
+      defaultBranch: z.string().min(1).default("main"),
+      adapter: z.string().optional(),
+      baselinePath: z.string().optional(),
+    })
+    .default({}),
+  guards: z
+    .object({
+      protectedPaths: z.array(z.string()).default([...DEFAULT_PROTECTED_PATHS]),
+      lockfiles: z.array(z.string()).default([...DEFAULT_LOCKFILES]),
+      allowExternalPrCheckout: z.boolean().default(false),
+      allowWorkerPush: z.boolean().default(false),
+      maxDiffFiles: z.number().int().positive().default(40),
+      maxDiffLines: z.number().int().positive().default(2500),
+    })
+    .default({}),
+  verification: z
+    .object({
+      tier1: z.array(tier1CheckSchema).default([]),
+    })
+    .default({}),
+  circuitBreakers: z
+    .object({
+      maxWaveRetries: z.number().int().positive().default(3),
+      identicalFailureAbortCount: z.number().int().positive().default(3),
+      maxTurnsPerTask: z.number().int().positive().default(25),
+      maxTaskWallClockSec: z.number().int().positive().default(900),
+      maxRunWallClockSec: z.number().int().positive().default(3600),
+      maxRunUsd: z.number().nonnegative().default(15),
+      toolOutputMaxChars: z.number().int().positive().default(4000),
+    })
+    .default({}),
+});
+
+export type LoopsyncConfig = z.infer<typeof loopsyncConfigSchema>;
+
+/** Parsed config with every section and field filled from spec defaults. */
+export const DEFAULT_LOOPSYNC_CONFIG: LoopsyncConfig = loopsyncConfigSchema.parse({});
+
+export interface LoopsyncConfigFile {
+  readonly path: string;
+  readonly format: "json" | "yaml";
 }
 
 export interface DetectedProject {
   ecosystem: "node" | "python" | "rust" | "go" | "make" | "custom";
   packageManager?: string;
   checks: Tier1Check[];
+  configPath?: string;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -23,12 +91,50 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** `loopsync.json` wins over `loopsync.yaml` when both exist. */
+export async function findLoopsyncConfig(repoRoot: string): Promise<LoopsyncConfigFile | null> {
+  const jsonPath = join(repoRoot, "loopsync.json");
+  if (await exists(jsonPath)) {
+    return { path: jsonPath, format: "json" };
+  }
+  const yamlPath = join(repoRoot, "loopsync.yaml");
+  if (await exists(yamlPath)) {
+    return { path: yamlPath, format: "yaml" };
+  }
+  return null;
+}
+
+export async function loadLoopsyncConfigFile(file: LoopsyncConfigFile): Promise<LoopsyncConfig> {
+  const raw = await readFile(file.path, "utf8");
+  let data: unknown;
+  try {
+    data = file.format === "json" ? JSON.parse(raw) : parseYaml(raw);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid ${file.format} in ${file.path}: ${reason}`);
+  }
+  const parsed = loopsyncConfigSchema.safeParse(data ?? {});
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid loopsync config in ${file.path}: ${issues}`);
+  }
+  return parsed.data;
+}
+
+/** Load `loopsync.json` or `loopsync.yaml`; returns null when neither exists. */
+export async function loadLoopsyncConfig(repoRoot: string): Promise<LoopsyncConfig | null> {
+  const file = await findLoopsyncConfig(repoRoot);
+  return file ? loadLoopsyncConfigFile(file) : null;
+}
+
 export async function detectProject(repoRoot: string): Promise<DetectedProject> {
-  const configPath = join(repoRoot, "loopsync.json");
-  if (await exists(configPath)) {
-    const cfg = JSON.parse(await readFile(configPath, "utf8"));
-    if (cfg.verification?.tier1?.length) {
-      return { ecosystem: "custom", checks: cfg.verification.tier1 };
+  const configFile = await findLoopsyncConfig(repoRoot);
+  if (configFile) {
+    const cfg = await loadLoopsyncConfigFile(configFile);
+    if (cfg.verification.tier1.length > 0) {
+      return { ecosystem: "custom", checks: cfg.verification.tier1, configPath: configFile.path };
     }
   }
 
@@ -56,7 +162,12 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
         checks.push({ id, cmd: `${pm} ${scriptName}`, timeoutSec: 180, required: true });
       }
     }
-    return { ecosystem: "node", packageManager: pm, checks };
+    return {
+      ecosystem: "node",
+      packageManager: pm,
+      checks,
+      ...(configFile ? { configPath: configFile.path } : {}),
+    };
   }
 
   if (await exists(join(repoRoot, "pyproject.toml"))) {
@@ -68,6 +179,7 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
         { id: "lint", cmd: `${prefix}ruff check .`, timeoutSec: 120, required: true },
         { id: "test", cmd: `${prefix}pytest -q`, timeoutSec: 300, required: true },
       ],
+      ...(configFile ? { configPath: configFile.path } : {}),
     };
   }
 
@@ -79,6 +191,7 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
         { id: "lint", cmd: "cargo clippy --all-targets -- -D warnings", timeoutSec: 180, required: true },
         { id: "test", cmd: "cargo test", timeoutSec: 300, required: true },
       ],
+      ...(configFile ? { configPath: configFile.path } : {}),
     };
   }
 
@@ -90,6 +203,7 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
         { id: "lint", cmd: "go vet ./...", timeoutSec: 120, required: true },
         { id: "test", cmd: "go test ./...", timeoutSec: 300, required: true },
       ],
+      ...(configFile ? { configPath: configFile.path } : {}),
     };
   }
 
@@ -97,5 +211,6 @@ export async function detectProject(repoRoot: string): Promise<DetectedProject> 
     ecosystem: "make",
     packageManager: "make",
     checks: [{ id: "test", cmd: "make test", timeoutSec: 300, required: true }],
+    ...(configFile ? { configPath: configFile.path } : {}),
   };
 }
