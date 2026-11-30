@@ -41,7 +41,19 @@ export const prAction = defineAction({
   inputSchema: prInputSchema,
   async handler(input, ctx): Promise<PrResult> {
     const repoRoot = ctx.repoRoot;
-    const sha = await currentHeadSha(repoRoot);
+    let state: RunState | null = null;
+    if (input.runId) {
+      try {
+        state = await readRunState(repoRoot, input.runId);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
+      }
+    }
+    // Git operations run where the work lives: the run's worktree, else the invocation dir.
+    const gitCwd = state?.worktreePath ?? ctx.cwd ?? repoRoot;
+    const sha = await currentHeadSha(gitCwd);
     const receipt = await findPassingReceipt(repoRoot, sha, input.runId);
     if (!receipt) {
       throw new PrGateError(
@@ -50,18 +62,20 @@ export const prAction = defineAction({
     }
 
     const runId = input.runId ?? receipt.runId ?? "adhoc";
-    let state: RunState | null = null;
-    try {
-      state = await readRunState(repoRoot, runId);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
+    if (!state && runId !== "adhoc") {
+      try {
+        state = await readRunState(repoRoot, runId);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
       }
     }
 
     const issueNumber = input.issue ?? state?.issueNumber;
-    const result = await publishDraftPr(repoRoot, {
+    const result = await publishDraftPr(gitCwd, {
       runId,
+      stateRoot: repoRoot,
       title: input.title ?? `loopsync: ${issueNumber ? `issue #${issueNumber}` : sha.slice(0, 7)}`,
       ...(input.body ? { body: input.body } : {}),
       ...(issueNumber ? { issueNumber } : {}),

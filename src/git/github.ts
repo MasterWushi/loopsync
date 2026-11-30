@@ -184,6 +184,8 @@ export interface PublishDraftPrOptions {
   issueNumber?: number;
   base?: string;
   receiptMarkdown?: string;
+  /** Main repo root that holds `.loopsync/runs/`. Defaults to `cwd`. */
+  stateRoot?: string;
 }
 
 export interface PublishDraftPrResult {
@@ -256,8 +258,9 @@ export async function publishDraftPr(
   }
   const body = redactSecrets(`${sections.join("\n\n")}\n`);
 
-  const bodyPath = join(cwd, ".loopsync", "runs", opts.runId, "pr-body.md");
-  await mkdir(join(cwd, ".loopsync", "runs", opts.runId), { recursive: true });
+  const runDir = join(opts.stateRoot ?? cwd, ".loopsync", "runs", opts.runId);
+  const bodyPath = join(runDir, "pr-body.md");
+  await mkdir(runDir, { recursive: true });
   await writeFile(bodyPath, body, "utf8");
 
   const existing = await openPrForBranch(cwd, branch);

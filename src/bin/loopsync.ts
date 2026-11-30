@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { z } from "zod";
 import { actions, getAction, type RegistryAction } from "../actions/registry.js";
+import { resolveRepoRoot } from "../git/worktree.js";
 
 const VERSION = "0.1.0";
 
@@ -192,8 +193,8 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
-  const repoRoot = process.env.LOOPSYNC_REPO_ROOT || process.cwd();
-  const result = await action.handler(validated.data, { repoRoot });
+  const repoRoot = process.env.LOOPSYNC_REPO_ROOT || (await resolveRepoRoot(process.cwd()));
+  const result = await action.handler(validated.data, { repoRoot, cwd: process.cwd() });
 
   if (parsed.json) {
     console.log(JSON.stringify(result, null, 2));

@@ -2,6 +2,8 @@ import { z, ZodTypeAny } from "zod";
 
 export interface ActionContext {
   repoRoot: string;
+  /** Directory the command was invoked from (may be a linked worktree). */
+  cwd?: string;
   runId?: string;
   signal?: AbortSignal;
 }

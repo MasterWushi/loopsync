@@ -50,7 +50,7 @@ export const verifyAction = defineAction({
     const effectiveRunId = runId ?? AD_HOC_RUN_ID;
     const repoRoot = ctx.repoRoot;
 
-    let cwd = repoRoot;
+    let cwd = ctx.cwd ?? repoRoot;
     let state: RunState | null = null;
     if (runId) {
       try {

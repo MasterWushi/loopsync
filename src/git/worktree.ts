@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -181,4 +181,19 @@ export async function removeWorktree(
   }
   args.push(worktreePath);
   await runGit(repoRoot, args);
+}
+
+/**
+ * Resolve the main repository root, also when `cwd` is inside a linked worktree.
+ * Run state lives under the main repo's `.loopsync/`, never inside a worktree.
+ */
+export async function resolveRepoRoot(cwd: string): Promise<string> {
+  try {
+    const commonDir = (
+      await runGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    ).trim();
+    return commonDir.endsWith("/.git") ? dirname(commonDir) : cwd;
+  } catch {
+    return cwd;
+  }
 }

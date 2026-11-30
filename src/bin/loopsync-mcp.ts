@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { actions } from "../actions/registry.js";
+import { resolveRepoRoot } from "../git/worktree.js";
 
 const VERSION = "0.1.0";
 
@@ -17,7 +18,7 @@ function errorMessage(error: unknown): string {
 
 async function main(): Promise<void> {
   const server = new McpServer({ name: "loopsync", version: VERSION });
-  const repoRoot = process.env.LOOPSYNC_REPO_ROOT || process.cwd();
+  const repoRoot = process.env.LOOPSYNC_REPO_ROOT || (await resolveRepoRoot(process.cwd()));
 
   for (const action of actions) {
     const schema = action.inputSchema as z.ZodObject<z.ZodRawShape>;
@@ -30,7 +31,7 @@ async function main(): Promise<void> {
       async (args: Record<string, unknown>) => {
         try {
           const parsed = action.inputSchema.parse(args ?? {});
-          const result = await action.handler(parsed, { repoRoot });
+          const result = await action.handler(parsed, { repoRoot, cwd: process.cwd() });
           return {
             content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }],
           };
