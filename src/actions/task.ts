@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { defineAction, type ActionContext } from "./define-action.js";
 import {
-  executionPath as executionPathFor,
   readTasks,
   taskSchema,
   tasksJsonSchema,
@@ -171,13 +170,18 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
   const data = await readTasks(repoRoot, input.runId);
 
   if (input.op === "list") {
+    // Validate and re-render the projection so a hand-written tasks.json is checked and
+    // EXECUTION.md matches it. `writeExecutionMd` never writes tasks.json itself.
+    const parsed = tasksJsonSchema.parse(data);
+    assertValidDependencies(parsed.tasks);
+    const executionPath = await writeExecutionMd(repoRoot, input.runId, parsed);
     return {
       op: "list",
-      runId: data.runId,
-      budget: data.budget,
-      tasks: data.tasks,
+      runId: parsed.runId,
+      budget: parsed.budget,
+      tasks: parsed.tasks,
       tasksPath: tasksPathFor(repoRoot, input.runId),
-      executionPath: executionPathFor(repoRoot, input.runId),
+      executionPath,
     };
   }
 

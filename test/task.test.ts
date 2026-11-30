@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -9,6 +9,7 @@ import { taskAction, taskInputSchema } from "../src/actions/task.js";
 import {
   executionPath,
   readTasks,
+  tasksPath,
   writeExecutionMd,
   writeTasks,
   type Task,
@@ -84,6 +85,31 @@ describe("task action", () => {
     expect(result.tasks.map((task) => task.id)).toEqual(["T1", "T2"]);
     expect(result.budget.maxRunUsd).toBe(15);
     expect(result.tasksPath).toBe(join(dir, ".loopsync", "runs", "run-1", "tasks.json"));
+  });
+
+  it("validates tasks.json and re-renders EXECUTION.md on list", async () => {
+    await seed(dir, [makeTask({ id: "T1", title: "Add probe" })]);
+    const tasksFile = tasksPath(dir, "run-1");
+    const tasksBefore = await readFile(tasksFile, "utf8");
+    await writeFile(executionPath(dir, "run-1"), "stale\n", "utf8");
+
+    const result = await taskAction.handler({ op: "list", runId: "run-1" }, { repoRoot: dir });
+
+    expect(result.op).toBe("list");
+    const markdown = await readFile(executionPath(dir, "run-1"), "utf8");
+    expect(markdown).toContain("Add probe");
+    expect(markdown).not.toBe("stale\n");
+    expect(await readFile(tasksFile, "utf8")).toBe(tasksBefore);
+  });
+
+  it("rejects an invalid dependency graph on list", async () => {
+    await seed(dir, [
+      makeTask({ id: "T1", title: "Add probe", dependsOn: ["T9"] }),
+    ]);
+
+    await expect(
+      taskAction.handler({ op: "list", runId: "run-1" }, { repoRoot: dir })
+    ).rejects.toThrow(/depends on unknown task/);
   });
 
   it("adds a task with an auto id and re-renders EXECUTION.md", async () => {

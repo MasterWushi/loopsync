@@ -55,8 +55,9 @@ Produce a plan that a fresh-context worker can execute without this conversation
    extend paths owned by an earlier task it `dependsOn`.
 7. Add test work as tasks with their own `ownedPaths`. Do not rely on an implicit
    verification step.
-8. Render `.loopsync/runs/<run-id>/EXECUTION.md` from `tasks.json` with the loopsync
-   tooling. Never hand-edit it.
+8. Run `loopsync task list --run-id <run-id>` (or the `task` MCP tool with op `list`)
+   to validate `tasks.json` and render `.loopsync/runs/<run-id>/EXECUTION.md`. Never
+   hand-edit it.
 9. Report the run id, task count, and wave count. Stop.
 
 ## Rules
