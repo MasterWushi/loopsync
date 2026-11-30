@@ -49,15 +49,22 @@ export const runStatusSchema = z.enum([
   "failed",
 ]);
 
+export const ciRerunRecordSchema = z.object({
+  databaseId: z.number().int().positive(),
+  requestedAt: z.string(),
+});
+
 export const runStateSchema = z.object({
   runId: z.string().min(1),
   issueNumber: z.number().int().positive().optional(),
+  prNumber: z.number().int().positive().optional(),
   baseBranch: z.string().min(1).default("main"),
   baseSha: z.string().default(""),
   worktreePath: z.string().default(""),
   specSha256: z.string().optional(),
   status: runStatusSchema.default("initialized"),
   currentWave: z.number().int().nonnegative().default(0),
+  ciReruns: z.array(ciRerunRecordSchema).default([]),
   createdAt: z.string().default(() => new Date().toISOString()),
   /** When the run's wall-clock budget started; falls back to createdAt for older state. */
   startedAt: z.string().optional(),
@@ -109,6 +116,7 @@ export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type Task = z.infer<typeof taskSchema>;
 export type TasksJson = z.infer<typeof tasksJsonSchema>;
 export type RunState = z.infer<typeof runStateSchema>;
+export type CiRerunRecord = z.infer<typeof ciRerunRecordSchema>;
 export type VerificationReceipt = z.infer<typeof receiptSchema>;
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
@@ -211,7 +219,7 @@ export async function readTasks(repoRoot: string, runId: string): Promise<TasksJ
 export async function writeRunState(
   repoRoot: string,
   runId: string,
-  state: RunState
+  state: z.input<typeof runStateSchema>
 ): Promise<string> {
   const parsed = runStateSchema.parse(state);
   const target = statePath(repoRoot, runId);

@@ -30,6 +30,8 @@ describe("actions", () => {
       "baseline",
       "drift",
       "pr",
+      "reviews",
+      "ci",
     ]);
     expect(getAction("probe")).toBeDefined();
     expect(getAction("missing")).toBeUndefined();

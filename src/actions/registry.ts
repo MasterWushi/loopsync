@@ -7,6 +7,8 @@ import { verifyAction } from "./verify.js";
 import { baselineAction } from "./baseline.js";
 import { driftAction } from "./drift.js";
 import { prAction } from "./pr.js";
+import { reviewsAction } from "./reviews.js";
+import { ciAction } from "./ci.js";
 
 export type RegistryAction = ActionDefinition<z.ZodTypeAny, unknown>;
 
@@ -28,6 +30,8 @@ export const actions: readonly RegistryAction[] = [
   asRegistryAction(baselineAction),
   asRegistryAction(driftAction),
   asRegistryAction(prAction),
+  asRegistryAction(reviewsAction),
+  asRegistryAction(ciAction),
 ];
 
 export function getAction(name: string): RegistryAction | undefined {

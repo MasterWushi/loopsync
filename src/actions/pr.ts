@@ -87,6 +87,7 @@ export const prAction = defineAction({
       await writeRunState(repoRoot, runId, {
         ...state,
         status: "pr_open",
+        ...(result.number ? { prNumber: result.number } : {}),
         updatedAt: new Date().toISOString(),
       });
     }

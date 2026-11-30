@@ -46,7 +46,7 @@ function execErrorMessage(command: string, error: unknown): string {
   return `${command} failed${err.code !== undefined ? ` (exit ${String(err.code)})` : ""}: ${detail}`;
 }
 
-async function runGh(cwd: string, args: string[]): Promise<string> {
+export async function runGh(cwd: string, args: string[]): Promise<string> {
   const command = `${ghBinary()} ${args.join(" ")}`;
   try {
     const { stdout } = await execFileAsync(ghBinary(), args, {

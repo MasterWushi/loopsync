@@ -162,6 +162,7 @@ export const startAction = defineAction({
       specSha256: tasks.specSha256,
       status: "initialized",
       currentWave: 0,
+      ciReruns: [],
       createdAt: now,
       updatedAt: now,
     };
