@@ -61,6 +61,8 @@ export interface InitResult {
 export const INIT_COMMIT_MESSAGE = "chore: initialize loopsync substrate";
 
 const MCP_CONFIG_PATH = ".mcp.json";
+/** Only bundled skill files may be force-added past an ignore rule. */
+const SKILL_COMMIT_PREFIXES = [".agents/skills/", ".claude/skills/"];
 const LOOPSYNC_MCP_SERVER = { command: "loopsync-mcp", args: [] as string[] };
 
 export const LOOPSYNC_BLOCK_START = "<!-- loopsync:start -->";
@@ -402,9 +404,11 @@ async function ignoredPaths(repoRoot: string, paths: string[]): Promise<string[]
 /**
  * Commit exactly the paths init wrote. Never `git add -A`; `--only` keeps any
  * unrelated pre-staged changes out of the commit (they stay staged). The paths are
- * explicit init output, so `git add -f` tracks them even under a broad ignore rule
- * like `.claude/`; each forced path is reported as a warning. An ignored `.mcp.json`
- * is the exception: it stays local and uncommitted.
+ * explicit init output. An ignored path is a deliberate local choice of the repo (for
+ * example an untracked CLAUDE.md or a machine-specific .mcp.json), so init writes it
+ * but never commits it. The only exception is the bundled skill files: worktree workers
+ * start from a clean checkout and can load the skills only from git, so they are forced
+ * in with `git add -f` even under a broad rule such as `.claude/`.
  */
 async function commitInitFiles(
   repoRoot: string,
@@ -414,18 +418,17 @@ async function commitInitFiles(
   if (paths.length === 0) {
     return { committed: false, sha: null, paths: [] };
   }
-  const ignored = await ignoredPaths(repoRoot, paths);
-  // An ignored .mcp.json is a deliberate local file (often machine paths or secrets):
-  // write it, but never commit it. Skill files are forced in so workers can load them.
-  if (ignored.includes(MCP_CONFIG_PATH)) {
+  const ignored = new Set(await ignoredPaths(repoRoot, paths));
+  const isSkillPath = (path: string): boolean =>
+    SKILL_COMMIT_PREFIXES.some((prefix) => path.startsWith(prefix));
+  for (const path of ignored) {
     warnings.push(
-      `${MCP_CONFIG_PATH} is ignored by .gitignore; init updated it locally but did not commit it.`
+      isSkillPath(path)
+        ? `${path} is ignored by .gitignore; init committed it with \`git add -f\` so worktree workers can load it.`
+        : `${path} is ignored by .gitignore; init updated it locally but did not commit it.`
     );
-    paths = paths.filter((path) => path !== MCP_CONFIG_PATH);
   }
-  for (const path of ignored.filter((path) => path !== MCP_CONFIG_PATH)) {
-    warnings.push(`${path} is ignored by .gitignore; init committed it with \`git add -f\`.`);
-  }
+  paths = paths.filter((path) => !ignored.has(path) || isSkillPath(path));
   if (paths.length === 0) {
     return { committed: false, sha: null, paths: [] };
   }

@@ -477,6 +477,24 @@ describe("init action", () => {
       expect(await git(dir, ["status", "--porcelain"])).toBe("");
     });
 
+    it("never commits an ignored, untracked CLAUDE.md, but still adds the block locally", async () => {
+      await seedRepo();
+      await writeFixture(dir, ".gitignore", "CLAUDE.md\n");
+      await git(dir, ["rm", "-q", "--cached", "CLAUDE.md"]);
+      await git(dir, ["add", ".gitignore"]);
+      await gitCommit(dir, "untrack CLAUDE.md");
+
+      const result = await initAction.handler({ commit: true }, { repoRoot: dir });
+
+      expect(result.commit?.committed).toBe(true);
+      expect(await committedPaths()).not.toContain("CLAUDE.md");
+      expect(await git(dir, ["ls-files", "CLAUDE.md"])).toBe("");
+      expect(await readFile(join(dir, "CLAUDE.md"), "utf8")).toContain("<!-- loopsync:start -->");
+      expect(result.warnings).toContain(
+        "CLAUDE.md is ignored by .gitignore; init updated it locally but did not commit it."
+      );
+    });
+
     it("writes an ignored .mcp.json locally but does not commit it", async () => {
       await seedRepo();
       await writeFixture(dir, ".gitignore", ".mcp.json\n");

@@ -79,10 +79,11 @@ detected ecosystem and checks, and the verify result.
 - `--commit` stages and commits only the paths `init` created or overwrote, with the message
   `chore: initialize loopsync substrate`. It never runs `git add -A`. It uses
   `git commit --only -- <paths>`, so unrelated dirty or pre-staged files stay untouched.
-  It stages these paths with `git add -f`, so a broad ignore
-  rule such as `.claude/` does not block the commit; each ignored path is reported as a
-  warning. An ignored `.mcp.json` is the exception: init updates it locally but does not
-  commit it. When nothing changed, it skips the commit and reports `committed: false`.
+  If the repo ignores a path, init writes it but does not
+  commit it (for example an untracked `CLAUDE.md` or a local `.mcp.json`). The only
+  exception is the bundled skill files under `.agents/skills/` and `.claude/skills/`: init
+  force-adds them with `git add -f`, because worktree workers can load skills only from
+  git. Each ignored path is reported as a warning. When nothing changed, it skips the commit and reports `committed: false`.
 - `--verify` runs `probe` and `verify` against the repo root and adds both results to the
   output. The command exits non-zero when `verify` fails; the init and commit results are still
   reported.
