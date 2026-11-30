@@ -11,12 +11,13 @@ coding harness (Claude Code, Codex CLI, Pi, OpenCode).
 | :--- | :--- |
 | Hard rules (do not break) | `INVARIANTS.md` |
 | Full build spec, schemas, phased steps | `docs/BUILD_SPEC.md` |
+| V1 design contract | `docs/V1_DESIGN.md` |
 | Agent skills shipped to consumer repos | `bundled-skills/*/SKILL.md` |
 
 ## Scope
 
-Build the **Weekend MVP** only (spec §5). Do not build V1/V2 items (spec §6)
-until all MVP exit criteria pass.
+The Weekend MVP (spec §5) is done. V1 (spec §6) is in progress per `docs/V1_DESIGN.md`.
+Do not build V2 items.
 
 ## Layout
 

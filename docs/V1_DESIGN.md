@@ -1,0 +1,112 @@
+# loopsync V1 — Design
+
+V1 builds the items in `BUILD_SPEC.md` §6 "V1". The spec names them only; this file is the
+contract for how they work. All rules in `INVARIANTS.md` still apply: every new primitive is a
+`defineAction` in `src/actions/`, registered in `registry.ts`, and exposed by CLI and MCP.
+
+## 1. Harness abstraction + Pi and OpenCode adapters
+
+- `src/harnesses/types.ts`: one `Harness` interface.
+  ```ts
+  interface HarnessLaunchOptions {
+    cwd: string; prompt: string; mode: "plan" | "work";
+    maxTurns?: number; maxBudgetUsd?: number; timeoutSec: number;
+    mcpConfigDir: string;   // where a harness may write its temp MCP config
+    logPath: string;        // full raw stdout/stderr spillover
+    signal?: AbortSignal;
+  }
+  interface HarnessResult { exitCode: number; durationMs: number; timedOut: boolean; logPath: string; excerpt: string }
+  interface Harness { name: "claude" | "codex" | "pi" | "opencode"; buildArgv(o): { cmd: string; args: string[] }; launch(o): Promise<HarnessResult> }
+  ```
+- `claude.ts` and `codex.ts` implement it (keep their current argv). Add `pi.ts` and `opencode.ts`.
+  Take flags from the installed CLIs (`pi --help`, `opencode run --help`), not from memory.
+  `mode: "plan"` must map to each CLI's read-only / no-edit setting where one exists.
+- `src/harnesses/index.ts`: `getHarness(name)`.
+- `launch` spawns with an argv array (no shell), enforces `timeoutSec` (SIGTERM, then SIGKILL),
+  writes redacted output to `logPath`, and returns a loud head/tail excerpt (reuse tier1 truncation).
+
+## 2. Wave fan-out (`wave` action)
+
+`loopsync wave --run-id <id> [--harness claude] [--max-workers 4] [--dry-run]` runs **one** wave.
+
+1. Load `tasks.json`. The wave is the lowest `wave` number with a task not `done`.
+   Tasks in that wave must have all `dependsOn` tasks `done`; else fail.
+2. The run worktree (`.loopsync/worktrees/<runId>`, branch `loopsync/<runId>`) is the **candidate**.
+3. For each pending task, create a worker worktree `.loopsync/worktrees/<runId>--<taskId>` on
+   branch `loopsync/<runId>--<taskId>` from candidate `HEAD`.
+4. Launch workers in parallel with a **5-second stagger** between starts (the first worker warms the
+   provider prompt cache for the shared prefix). Cap at `--max-workers`.
+5. Worker prompt = static prefix (AGENTS.md content if present, pinned SPEC.md, the task) then the
+   dynamic suffix (attempt number, last failure excerpt, budget). No timestamps or ids in the prefix.
+6. Workers commit locally only. After a worker exits, the orchestrator asserts:
+   worktree toplevel is correct; the remote branch was not pushed; every changed path matches the
+   task's `ownedPaths` (if non-empty) and no protected path is changed.
+   A worker that breaks a guard fails its task.
+7. Integrate: cherry-pick each successful worker's commits onto the candidate in task-id order.
+   A cherry-pick conflict aborts the cherry-pick and fails that task.
+8. Run `verify` on the integrated candidate (worker-green is not candidate-green).
+   Pass: mark the wave's tasks `done` with `commitSha`, advance `currentWave`.
+   Fail: increment `attempts`, append `failureHash`; apply the 3x identical-hash abort and
+   `maxWaveRetries`; reset the candidate to its pre-wave commit (`git reset --hard` **only** inside
+   the asserted candidate worktree).
+9. Remove worker worktrees and branches. Re-render `EXECUTION.md`. Enforce `maxTaskWallClockSec`
+   per worker and `maxRunWallClockSec` from `state.startedAt`.
+- `--dry-run` prints the plan (tasks, worktrees, argv) and changes nothing.
+- Tests use a fake harness (a tiny script) — never a real model.
+
+## 3. PR review thread ingestion (`reviews` action)
+
+`loopsync reviews --run-id <id> [--pr <N>]` (PR number from state if omitted).
+- `gh api graphql -F pr=<N> -f owner=<o> -f name=<r> -f query=...` — `-F` for the integer.
+  Query `repository.pullRequest(number:$pr).reviewThreads(first:100)` with `isResolved`, `isOutdated`,
+  `path`, `line`, and `comments(first:50){ author{login} body url createdAt }`. Follow `pageInfo` cursors.
+- Output: unresolved, non-outdated threads; bodies redacted and each capped (loud truncation).
+- Write full JSON to `.loopsync/runs/<id>/reviews.json`; return a bounded summary.
+
+## 4. CI failure ingestion + single infra rerun (`ci` action)
+
+`loopsync ci --run-id <id> [--rerun-infra]`.
+- `gh run list --branch <branch> --json databaseId,name,status,conclusion,headSha,url --limit 20`;
+  only runs whose `headSha` equals the run branch head.
+- For each failed run: `gh run view <id> --log-failed` → full log to `logs/ci-<id>.log`
+  (redacted), loud excerpt in the result.
+- Classify each failure as `infra` or `code` with a fixed regex list (runner lost / shutdown signal,
+  `ECONNRESET`, `ETIMEDOUT`, HTTP 5xx from registries, rate limit, `No space left on device`,
+  "The operation was canceled" without test output). Unknown = `code`.
+- With `--rerun-infra`: `gh run rerun <id> --failed` for `infra` failures, **at most once per run id**,
+  recorded in `state.json` `ciReruns[]`. A second request returns `skipped: already rerun`.
+
+## 5. Brownfield baseline (`baseline` action + verify subtraction)
+
+`loopsync baseline [--ref <base>]` runs Tier 1 at the base commit (in a temp detached worktree)
+and writes `project.baselinePath` (default `.loopsync/baseline.json`):
+`{ version: 1, baseSha, createdAt, checks: { [id]: { exitCode, failureHash?, signatures: string[] } } }`.
+- `signatures` = normalized failure lines: lines that match error/fail markers, with the worktree path,
+  `:line:col` numbers, durations, and timestamps removed; de-duplicated and sorted.
+- In `verify`, when a check fails and a baseline exists: if its `failureHash` equals the baseline hash,
+  or every signature is in the baseline set, the check result is `passedWithBaseline: true` and does
+  not fail the receipt. New signatures still fail. The receipt table shows "pass (baseline)".
+
+## 6. Dynamic `ProjectAdapter` plugins
+
+- `project.adapter` in `loopsync.json` / `loopsync.yaml` is a path to a `.js`, `.mjs`, or `.ts` module
+  (Node ≥ 22.18 strips TS types natively; on failure, report a clear error that names the Node version).
+- The path must resolve inside the repo root. The module's default export implements `ProjectAdapter`
+  (`src/adapters/types.ts`); validate its shape at load time.
+- When an adapter is configured, `verify` and `probe` use it: `validate(ctx)` then
+  `test(ctx, "affected")` then `build?(ctx)`. Config `verification.tier1` is not used for that run.
+
+## 7. `LOOPS.md` runner (`loops` action)
+
+`LOOPS.md` is committed in the consumer repo. Each loop is a `## <name>` section with a fenced
+` ```yaml ` block, then free Markdown that becomes the prompt suffix:
+```yaml
+trigger: { label: "loopsync:fix" }   # open issues with this label
+harness: claude
+maxIssues: 1
+```
+- `loopsync loops list` — parse and validate; print loops.
+- `loopsync loops run <name> [--dry-run]` — for each matching open issue without an open loopsync PR
+  (up to `maxIssues`): `start` → `wave` until all tasks are done or a breaker trips → `verify` → `pr`.
+  `start` seeds one task from the issue when no `tasks.json` plan exists yet.
+- Sequential across issues. Stops at the first breaker trip. Never merges.
