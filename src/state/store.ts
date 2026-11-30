@@ -17,6 +17,8 @@ export const taskSchema = z.object({
   id: z.string().min(1),
   wave: z.number().int().nonnegative().default(0),
   title: z.string().min(1),
+  /** Optional short Conventional Commit subject for the worker commit. */
+  subject: z.string().optional(),
   dependsOn: z.array(z.string()).default([]),
   ownedPaths: z.array(z.string()).default([]),
   status: taskStatusSchema.default("pending"),

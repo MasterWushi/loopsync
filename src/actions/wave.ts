@@ -10,6 +10,7 @@ import {
   loadLoopsyncConfig,
   type LoopsyncConfig,
 } from "../adapters/detector.js";
+import { buildWorkerCommitMessage } from "../git/commit-message.js";
 import { currentHeadSha, gitOutput } from "../git/drift.js";
 import { setupWorktree } from "../git/worktree-setup.js";
 import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/worktree.js";
@@ -444,7 +445,11 @@ async function assertBranchNotPushed(repoRoot: string, branch: string): Promise<
  * correct worktree toplevel, no remote push, ownedPaths, protected paths, and commits.
  */
 /** Stage and commit everything the worker left in its worktree (never pushes). */
-async function commitWorkerChanges(entry: WorkerEntry): Promise<void> {
+async function commitWorkerChanges(
+  entry: WorkerEntry,
+  context: { runId: string; attempt: number }
+): Promise<void> {
+  const message = buildWorkerCommitMessage({ task: entry.task, ...context });
   const cwd = entry.worktreePath;
   await assertInsideWorktree(cwd, cwd);
   await gitOutput(cwd, ["add", "-A"]);
@@ -462,14 +467,22 @@ async function commitWorkerChanges(entry: WorkerEntry): Promise<void> {
     "commit",
     "--no-verify",
     "-m",
-    `loopsync(${entry.task.id}): ${entry.task.title}`,
+    message.subject,
+    "-m",
+    message.body,
   ]);
 }
 
 async function inspectWorker(
   entry: WorkerEntry,
   result: HarnessResult,
-  options: { repoRoot: string; baseSha: string; timeoutSec: number; config: LoopsyncConfig }
+  options: {
+    repoRoot: string;
+    baseSha: string;
+    timeoutSec: number;
+    config: LoopsyncConfig;
+    telemetry: TelemetryContext;
+  }
 ): Promise<WorkerOutcome> {
   const problems: string[] = [];
   const guardTrips: GuardTrip[] = [];
@@ -489,7 +502,10 @@ async function inspectWorker(
     // git write permission. The ownedPaths and protected-path guards below check the result.
     const dirty = (await gitOutput(entry.worktreePath, ["status", "--porcelain"])).trim();
     if (dirty && problems.length === 0) {
-      await commitWorkerChanges(entry);
+      await commitWorkerChanges(entry, {
+        runId: options.telemetry.runId,
+        attempt: options.telemetry.attempt ?? entry.task.attempts + 1,
+      });
     } else if (dirty) {
       problems.push(`Worker left uncommitted changes: ${firstLines(dirty, 5)}`);
       guardTrips.push({

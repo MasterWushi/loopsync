@@ -340,7 +340,12 @@ describe("wave action", () => {
       delete process.env.FAKE_NO_COMMIT;
     }
     const subject = (await git(fixture.worktreePath, ["log", "--format=%s", "-1"])).trim();
-    expect(subject).toBe("loopsync(T1): No commit");
+    expect(subject).toBe("feat: No commit");
+    const body = await git(fixture.worktreePath, ["log", "--format=%b", "-1"]);
+    expect(body).toContain("No commit");
+    expect(body).toContain(`Loopsync-Run: ${RUN_ID}`);
+    expect(body).toContain("Loopsync-Task: T1");
+    expect(body).toContain("Loopsync-Attempt: 1");
     await readFile(join(fixture.worktreePath, "task-T1.txt"), "utf8");
   });
 
