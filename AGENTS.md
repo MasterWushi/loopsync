@@ -35,7 +35,8 @@ src/verify/       Tier 1 runner, loud truncation, failure hashing; tier2.ts (pre
 src/guards/       circuit breakers, protected-path diff guard, secret redactor
 src/harnesses/    Claude Code, Codex, Pi, OpenCode launchers; tool-pruner.ts, skills.ts
 src/state/        .loopsync/runs/<id>/ state, tasks.json, receipts, EXECUTION.md render
-src/telemetry/    .loopsync/telemetry/<id>/ JSONL writer, paths, emitEvent/emitOutcome
+src/telemetry/    .loopsync/telemetry/<id>/ JSONL writer, paths, emitEvent/emitOutcome;
+                  Claude capture: claude-stream.ts, receiver.ts, claude-config.ts, transcripts.ts
 test/             vitest unit + integration tests
 ```
 
@@ -77,13 +78,25 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
 - `.loopsync/telemetry/<run-id>/` — local telemetry (`src/telemetry/`). `events.jsonl` (loopsync
   actions: `action.call`, `wave.*`, `attempt.*`, `verify.check`, `guard.trip`, `redaction`, `retry`,
-  `circuit.abort`, `judge.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`) and
+  `circuit.abort`, `judge.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`,
+  `telemetry.degraded`, `transcript.missing`) and
   `outcomes.jsonl` (labels: `review`, `land`, `ci`, `judge_label`). Every record has `schema: 1`,
   `ts`, `runId`, `kind`, and `taskId`, `attempt`, `wave`, `gitSha` when known. `snapshot/` holds
   copies of `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/`, taken by `land` and
   before `clean` removes the run directory. `clean` never deletes this directory. Defaults:
   metadata on, content off, every string redacted, nothing leaves the machine. Details:
   `docs/BUILD_SPEC.md` "Telemetry".
+- Claude worker telemetry (`wave` with harness `claude` only): `attempts.jsonl` (`attempt.metrics`
+  parsed from stream-json), `otel.jsonl` (`otel.metric`, `otel.log`, `otel.span`), `hooks.jsonl`
+  (`hook`), `raw/w<wave>-<taskId>-a<attempt>.stream.jsonl` (redacted stdout), and with
+  `telemetry.content: true` `transcripts/<taskId>-a<attempt>-<sessionId>.jsonl`. One in-process
+  receiver per wave on `127.0.0.1:0` takes OTLP `http/json` and HTTP hooks with a random
+  per-wave token (`x-loopsync-token`); the token goes only in the worker env (OTEL_* vars and
+  `LOOPSYNC_TELEMETRY_TOKEN`), never argv. Workers get
+  `--settings .loopsync/runs/<run-id>/telemetry/<taskId>-a<attempt>.settings.json` (mode 0600,
+  14 HTTP hook events). `telemetry.export.endpoint` forwards OTLP bodies to `<endpoint>/v1/<signal>`;
+  failures count in `wave.end` `exportErrors`. A bind failure writes `telemetry.degraded` and the
+  wave runs without OTLP/hooks; telemetry never fails a wave.
 - `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
   `.claude/skills/`; commit them so worktree workers can load them.
 - `.loopsync/` is always gitignored.

@@ -94,6 +94,7 @@ loopsync/
   * `.loopsync/runs/<run-id>/EXECUTION.md` — Human-readable projection rendered from `tasks.json`.
   * `.loopsync/runs/<run-id>/receipts/<sha>.json` — Verification receipt binding commit SHA to drift status, Tier 1 exit codes, and log paths.
   * `.loopsync/runs/<run-id>/logs/` — Full raw disk spillover logs.
+  * `.loopsync/runs/<run-id>/telemetry/<taskId>-a<attempt>.settings.json` — Per-attempt Claude Code hooks settings file (mode 0600). See [Telemetry](#telemetry).
   * `.loopsync/worktrees/<run-id>/` — Isolated git worktrees.
   * `.loopsync/telemetry/<run-id>/` — Local telemetry streams and run-state snapshot. `clean` never deletes it. See [Telemetry](#telemetry).
 
@@ -146,14 +147,14 @@ Config keys added for telemetry (schema in `src/adapters/detector.ts`):
 | :--- | :--- | :--- | :--- |
 | `harness.model` | non-empty string | unset | `wave` passes it to every worker. The Claude Code argv gets `--model <value>`. When unset, the argv has no `--model` and the harness default model is used. |
 | `telemetry.enabled` | boolean | `true` | `false` makes every telemetry write a no-op, including the snapshot. |
-| `telemetry.content` | boolean | `false` | Record prompt and output content, not only metadata. Run 1 records metadata only; content capture comes with the Claude stream capture in a later run. This repo sets `true`. |
-| `telemetry.export.endpoint` | URL | unset | Export target. Reserved: run 1 does not export. Nothing leaves the machine unless this is set. |
-| `telemetry.export.headers` | `Record<string, string>` | unset | Headers sent with the export. Reserved. |
+| `telemetry.content` | boolean | `false` | Record content, not only metadata: full hook payloads in `hooks.jsonl`, permission-denial tool inputs in `attempt.metrics`, copied transcripts, and the `OTEL_LOG_USER_PROMPTS`/`OTEL_LOG_TOOL_DETAILS`/`OTEL_LOG_TOOL_CONTENT` worker env. This repo sets `true`. |
+| `telemetry.export.endpoint` | URL | unset | OTLP export base URL. The receiver forwards each accepted OTLP body to `<endpoint>/v1/<signal>`. Nothing leaves the machine unless this is set. |
+| `telemetry.export.headers` | `Record<string, string>` | unset | Headers sent with each export request. |
 
 The `telemetry` section itself is optional and defaults to `{ enabled: true, content: false }`.
 
 ### Telemetry
-loopsync records local, schema-versioned JSONL so that later runs can measure and improve loopsync. The code is in `src/telemetry/` (`paths.ts`, `writer.ts`, `index.ts`).
+loopsync records local, schema-versioned JSONL so that later runs can measure and improve loopsync. The code is in `src/telemetry/` (`paths.ts`, `writer.ts`, `index.ts`; Claude capture: `claude-stream.ts`, `receiver.ts`, `claude-config.ts`, `transcripts.ts`).
 
 **Directory.** All telemetry for a run is in `.loopsync/telemetry/<runId>/`, not in `.loopsync/runs/<runId>/`, because `clean` deletes the run directory and failed runs are the most useful data. `runId` must match `[A-Za-z0-9._-]+`.
 
@@ -161,7 +162,14 @@ loopsync records local, schema-versioned JSONL so that later runs can measure an
 
 * `events.jsonl` — loopsync actions (`emitEvent`).
 * `outcomes.jsonl` — labels (`emitOutcome`).
-* `attempts.jsonl`, `otel.jsonl`, `hooks.jsonl` — names reserved for the Claude stream, OTLP, and hook capture of a later run. Run 1 does not write them.
+* `attempts.jsonl` — one `attempt.metrics` record per Claude worker attempt.
+* `otel.jsonl` — flattened OTLP data from Claude workers (`otel.metric`, `otel.log`, `otel.span`).
+* `hooks.jsonl` — one `hook` record per Claude Code hook call.
+
+Other files in the same directory:
+
+* `raw/w<wave>-<taskId>-a<attempt>.stream.jsonl` — the worker stdout (Claude stream-json) of each Claude attempt, redacted, mode 0600. The combined stdout+stderr worker log in `.loopsync/runs/<runId>/logs/` does not change.
+* `transcripts/<taskId>-a<attempt>-<sessionId>.jsonl` — redacted copies of Claude session transcripts (only with `telemetry.content: true`). A subagent transcript adds `-<transcript file name without .jsonl>`. Unsafe file-name characters become `_`.
 
 **Snapshot.** Before `clean` removes a run directory, and when `land` succeeds, `snapshotRunForTelemetry` (`src/actions/clean.ts`) copies `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/` to `.loopsync/telemetry/<runId>/snapshot/`. Missing entries are skipped. It does nothing when `telemetry.enabled` is `false`.
 
@@ -184,11 +192,13 @@ loopsync records local, schema-versioned JSONL so that later runs can measure an
 | :--- | :--- | :--- |
 | `action.call` | `invokeAction` (`src/actions/define-action.ts`), for every registry action when the input or context has a `runId` | `action`, `surface` (`cli` or `mcp`), `durationMs`, `ok`, `errorName` (on error only) |
 | `wave.start` | `wave` | `harness`, `model` (or `null`), `taskIds`, `maxWorkers` |
-| `wave.end` | `wave` | `harness`, `model`, `taskIds`, `status`, `passed`, `counts` (`completed`, `failed`, `blocked`, `skipped`), `durationMs`, `abortReason` (when set). On an unexpected error: `status: "error"`, `passed: false`, `errorName`, no `counts`. `gitSha` is the verified candidate SHA when verify ran. |
+| `wave.end` | `wave` | `harness`, `model`, `taskIds`, `status`, `passed`, `counts` (`completed`, `failed`, `blocked`, `skipped`), `durationMs`, `abortReason` (when set), `exportErrors` (only for harness `claude` with telemetry on). On an unexpected error: `status: "error"`, `passed: false`, `errorName`, no `counts`. `gitSha` is the verified candidate SHA when verify ran. |
 | `attempt.start` | `wave`, per worker | `harness`, `model`, `timeoutSec` |
 | `attempt.end` | `wave`, per worker | `exitCode` (or `null`), `timedOut`, `durationMs`, `outcome` (`passed`, `failed`, `launch_failed`), `failureHash` (on failure) |
 | `guard.trip` | `wave` worker inspection; `verify` | `guard`, `paths`. Wave guards: `dirty`, `no_change`, `owned_path`, `protected_path`, `pushed` (`paths` is the branch). Verify guards: `drift` (adds `targetRef`), `protected_path`, `diff_size` (adds `totalFiles`, `totalLines`, `violations`). |
-| `redaction` | worker logs (`where: "worker.log"`), verify logs (`where: "verify.log.<checkId>"`), and the telemetry writer itself (`where: "telemetry.<stream>.<kind>"`) | `where`, `count`. Written only when `count > 0`. |
+| `redaction` | worker logs (`where: "worker.log"`), verify logs (`where: "verify.log.<checkId>"`), copied transcripts (`where: "telemetry.transcript"`), and the telemetry writer itself (`where: "telemetry.<stream>.<kind>"`) | `where`, `count`. Written only when `count > 0`. |
+| `telemetry.degraded` | `wave`, harness `claude` | `reason`, `error`. `receiver_bind_failed`: the receiver did not start, so no worker of the wave gets the OTLP env or `--settings`. `settings_write_failed`: that one attempt runs without them. |
+| `transcript.missing` | `wave`, after a Claude attempt with `telemetry.content: true` | `source` (`transcript_path` or `agent_transcript_path`), `sessionId` (or `null`), `path`, `code` (errno code or `null`). The attempt result does not change. |
 | `retry` | `wave` failure handling | `failureHash`, `nextAttempt`, `maxRetries` |
 | `circuit.abort` | `wave` | `reason`: `identical_failure_hash` or `max_retries` (adds `failureHash` or `attempts`, and `maxRetries`), or `deadline` (adds `maxRunWallClockSec`, `taskIds`) |
 | `verify.check` | `verify`, per Tier 1 check | `checkId`, `required`, `durationMs`, `exitCode`, `passed`, `passedWithBaseline`, `failureHash` (or `null`) |
@@ -208,11 +218,34 @@ loopsync records local, schema-versioned JSONL so that later runs can measure an
 | `ci` | `ci`, only for a final conclusion | `conclusion`, `pr`, `sha` |
 | `judge_label` | `judge-label`; `land` when it labels Tier 3 records | `label`, `source`, `sha` (when given), `labeled`. From `land`: `label: "pass"`, `source: "human"`, `sha` is the landed SHA. |
 
+**Claude worker capture.** Only for `wave` with harness `claude` and `telemetry.enabled` not `false`. The frozen harnesses (Codex, Pi, OpenCode) get no telemetry argv or env.
+
+* *Stream.* `launchHarness` (`src/harnesses/launch.ts`) keeps stdout apart from the combined log and returns it redacted in `HarnessResult.stdout`. After each attempt, `wave` writes it to `raw/` and appends one `attempt.metrics` record to `attempts.jsonl`, from `parseClaudeStream` (`claude-stream.ts`).
+* *Receiver.* `wave` starts one in-process `node:http` receiver (`startTelemetryReceiver`, `receiver.ts`) per wave on `127.0.0.1:0` with a random token (32 random bytes, hex). It closes in a `finally` block, also when the wave fails. Routes, all `POST`: `/v1/metrics`, `/v1/logs`, `/v1/traces` (OTLP `http/json`; a non-JSON `content-type` gets 415; answer `200` with body `{}`) and `/hook/<taskId>/<attempt>` (answer `200` with an empty body, so the hook never makes a decision). Every request needs header `x-loopsync-token: <token>`, else 401. Bodies over 8 MiB get 413. Invalid JSON gets 400, an unknown path 404, another method 405. Before `attempt.metrics` and at wave end, `wave` waits for the receiver to finish pending writes.
+* *Worker env* (`buildClaudeTelemetryEnv`, `claude-config.ts`). Set through `HarnessCommand.env`, never argv: `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_METRICS_EXPORTER=otlp`, `OTEL_LOGS_EXPORTER=otlp`, `OTEL_TRACES_EXPORTER=otlp`, `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_ENDPOINT=<receiver URL>`, `OTEL_EXPORTER_OTLP_HEADERS=x-loopsync-token=<token>`, `OTEL_METRIC_EXPORT_INTERVAL=5000`, `OTEL_LOGS_EXPORT_INTERVAL=1000`, `CLAUDE_CODE_OTEL_SHUTDOWN_TIMEOUT_MS=5000`, `LOOPSYNC_TELEMETRY_TOKEN=<token>`, and `OTEL_RESOURCE_ATTRIBUTES=loopsync.run_id=…,loopsync.task_id=…,loopsync.attempt=…,loopsync.wave=…` (values percent-encoded). Only with `telemetry.content: true`: `OTEL_LOG_USER_PROMPTS=1`, `OTEL_LOG_TOOL_DETAILS=1`, `OTEL_LOG_TOOL_CONTENT=1`.
+* *Hooks settings file* (`writeClaudeTelemetrySettings`). `.loopsync/runs/<runId>/telemetry/<taskId>-a<attempt>.settings.json`, mode 0600, passed as `--settings <path>` with and without `inheritUserSettings`. loopsync never passes `--bare`. For each of SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied, Stop, StopFailure, SubagentStart, SubagentStop, PreCompact, PostCompact, Notification, SessionEnd it defines one hook `{ "type": "http", "url": "<receiver URL>/hook/<taskId>/<attempt>", "timeout": 5, "headers": { "x-loopsync-token": "$LOOPSYNC_TELEMETRY_TOKEN" }, "allowedEnvVars": ["LOOPSYNC_TELEMETRY_TOKEN"], "onFailure": "continue" }`. The file holds only the env reference, never the token. The `wave` dry-run plan shows the settings path, never the token.
+* *Transcripts* (`copyTranscripts`, `transcripts.ts`). The receiver remembers each `transcript_path` and `agent_transcript_path` seen in the hooks of a task attempt. With `telemetry.content: true`, after the worker exits, `wave` copies each file, redacted, to `transcripts/`. A file that cannot be read writes `transcript.missing`.
+* *Export.* With `telemetry.export.endpoint` set, the receiver forwards each accepted OTLP body unchanged to `<endpoint>/v1/<signal>` with `content-type: application/json` and `telemetry.export.headers`, 5 s timeout, no retry. A non-2xx answer or a network error adds 1 to `exportErrors` in `wave.end`. Hook payloads are never exported. Without an endpoint the receiver sends no request.
+* *Degraded mode.* If the receiver cannot bind, `wave` writes `telemetry.degraded` and runs the workers without the OTLP env and `--settings`. The stream capture (`raw/`, `attempt.metrics`) still runs.
+
+**Attempt record (`attempts.jsonl`, kind `attempt.metrics`).** Fields: `sessionId` (from the `result` message, else the first `session_id` in the stream, else `null`), `subtype` (`"missing"` when the stream has no `result` message; the last `result` message wins), `isError`, `numTurns`, `durationMs`, `durationApiMs`, `totalCostUsd` (each `null` when absent), `usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheCreationTokens`; 0 when absent), `modelUsage` (or `null`), `cacheHitRate` (`cacheReadTokens / (inputTokens + cacheReadTokens + cacheCreationTokens)`, `null` when the sum is 0), `permissionDenials` (`[{ toolName, count }]`; adds `toolInputs` only with `telemetry.content: true`), `parseErrors` (non-empty lines that are not a JSON object).
+
+**OTLP records (`otel.jsonl`).** `taskId`, `attempt`, and `wave` come from the `loopsync.task_id`, `loopsync.attempt`, and `loopsync.wave` resource attributes.
+
+| Kind | One record per | Fields |
+| :--- | :--- | :--- |
+| `otel.metric` | data point (`sum`, `gauge`, `histogram`, `exponentialHistogram`, `summary`) | `name`, `metricType`, `value` (`asDouble`, `asInt`, or `sum`; else `null`), `attributes`, `resource`, and when present `unit`, `scope`, `count`, `timeUnixNano` |
+| `otel.log` | log record | `name` (`eventName`, else attribute `event.name`, else a string body, else `null`), `value` (the body), `attributes`, `resource`, and when present `scope`, `severity`, `timeUnixNano` |
+| `otel.span` | span | `name`, `value` (duration in ms, or `null`), `attributes`, `resource`, `traceId`, `spanId`, and when present `parentSpanId`, `scope`, `status` |
+
+**Hook records (`hooks.jsonl`, kind `hook`).** `taskId` and `attempt` come from the hook URL. Fields: `event` (`hook_event_name`), `sessionId`, `toolName`, `toolUseId`, `filePaths` (`file_path`, `path`, `notebook_path` from `tool_input`), `inputDigest` (sha256 hex of the JSON `tool_input`, or of the whole payload when there is no `tool_input`), `inputBytes`, `durationMs`, `error`, `permissionMode` (each `null` when absent). Only with `telemetry.content: true`: `payload` (the full hook input).
+
 **Privacy and safety defaults.**
 
-* Metadata is on (`telemetry.enabled: true`). Content is off (`telemetry.content: false`).
-* Every string in every record passes through `redactSecretsCounted` (`src/guards/circuit-breaker.ts`) before the write. A `redaction` event records the count.
-* Nothing leaves the machine. Export is opt-in through `telemetry.export.endpoint` and is not built in run 1.
+* Metadata is on (`telemetry.enabled: true`). Content is off (`telemetry.content: false`). Content (hook payloads, denial tool inputs, transcripts, OTel prompt and tool content) is recorded only with `telemetry.content: true`.
+* Every string in every record passes through `redactSecretsCounted` (`src/guards/circuit-breaker.ts`) before the write. A `redaction` event records the count. Raw stream files and transcript copies are redacted too.
+* The receiver token is random per wave and lives only in the worker env. It never appears in argv, logs, settings files, or dry-run output.
+* Nothing leaves the machine unless `telemetry.export.endpoint` is set. The receiver listens on `127.0.0.1` only.
 * Telemetry never throws into the caller and never changes an action, wave, or verify result. A bad `runId`, an unserializable value, or an I/O error drops the record. Appends to one file are serialized, so parallel writes never interleave.
 
 ### Core TypeScript Interfaces (`src/adapters/types.ts`)
