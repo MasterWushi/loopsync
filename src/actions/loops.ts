@@ -100,7 +100,7 @@ export interface LoopsDeps {
 }
 
 export const DEFAULT_LOOPS_DEPS: LoopsDeps = {
-  waveDeps: DEFAULT_WAVE_DEPS,
+  waveDeps: { delay: DEFAULT_WAVE_DEPS.delay },
   gh: runGh,
 };
 

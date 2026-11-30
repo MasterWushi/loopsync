@@ -86,8 +86,8 @@ export interface WaveResult {
 }
 
 export interface WaveDeps {
-  /** Delay between worker starts. The first worker starts immediately. */
-  staggerMs: number;
+  /** Delay between worker starts. Defaults to `wave.fanoutStaggerMs` from config. */
+  staggerMs?: number;
   delay: (ms: number) => Promise<void>;
 }
 
@@ -96,7 +96,7 @@ export const DEFAULT_WAVE_DEPS: WaveDeps = {
   delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
-interface WorkerEntry {
+export interface WorkerEntry {
   task: Task;
   worktreePath: string;
   branch: string;
@@ -438,9 +438,9 @@ async function launchWorker(
 }
 
 /** Launch at most `maxWorkers` workers in parallel, with a stagger between starts. */
-async function runWorkers(
+export async function runWorkers(
   entries: WorkerEntry[],
-  deps: WaveDeps,
+  deps: { staggerMs: number; delay: (ms: number) => Promise<void> },
   maxWorkers: number,
   launch: (entry: WorkerEntry) => Promise<WorkerOutcome>
 ): Promise<WorkerOutcome[]> {
@@ -609,13 +609,13 @@ function workerTimeoutSec(deadline: number, maxTaskSec: number): number {
 }
 
 /**
- * Run exactly one wave. The `wave` action calls this with 5-second stagger; tests inject
- * `deps` so they never wait for the real stagger.
+ * Run exactly one wave. Workers start with `wave.fanoutStaggerMs` (5s by default);
+ * tests inject `deps` so they never wait for the real stagger.
  */
 export async function executeWave(
   input: WaveInput,
   ctx: ActionContext,
-  deps: WaveDeps = DEFAULT_WAVE_DEPS
+  deps: WaveDeps = { delay: DEFAULT_WAVE_DEPS.delay }
 ): Promise<WaveResult> {
   const runId = input.runId ?? ctx.runId;
   if (!runId) {
@@ -658,6 +658,10 @@ export async function executeWave(
     (await loadLoopsyncConfig(repoRoot)) ??
     (await loadLoopsyncConfig(candidatePath)) ??
     DEFAULT_LOOPSYNC_CONFIG;
+  const effectiveDeps = {
+    staggerMs: deps.staggerMs ?? config.wave.fanoutStaggerMs,
+    delay: deps.delay,
+  };
 
   const baseResult = {
     runId,
@@ -867,7 +871,7 @@ export async function executeWave(
       }
     }
 
-    const launched = await runWorkers(launchEntries, deps, input.maxWorkers, (entry) =>
+    const launched = await runWorkers(launchEntries, effectiveDeps, input.maxWorkers, (entry) =>
       launchWorker(entry, {
         repoRoot,
         harness: input.harness,
@@ -918,7 +922,7 @@ export async function executeWave(
     if (failures.length === 0) {
       let verifyResult: VerifyResult;
       try {
-        verifyResult = await runVerify({ runId }, { repoRoot, cwd: candidatePath });
+        verifyResult = await runVerify({ runId, wave }, { repoRoot, cwd: candidatePath });
       } catch (error) {
         await resetCandidate(candidatePath, preWaveSha);
         await writeRunState(repoRoot, runId, {

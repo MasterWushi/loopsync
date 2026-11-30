@@ -291,6 +291,12 @@ async function main(argv: string[]): Promise<number> {
 
   if (parsed.json) {
     console.log(JSON.stringify(result, null, 2));
+  } else if (
+    result !== null &&
+    typeof result === "object" &&
+    typeof (result as { markdown?: unknown }).markdown === "string"
+  ) {
+    console.log((result as { markdown: string }).markdown);
   } else {
     console.log(formatHuman(result));
   }

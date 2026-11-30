@@ -30,6 +30,8 @@ export const verifyInputSchema = z
     baseBranch: z.string().min(1).optional(),
     driftRef: z.string().min(1).optional(),
     skipDrift: z.boolean().optional(),
+    /** Wave number, recorded on the receipt when verification runs from `wave`. */
+    wave: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -189,6 +191,7 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
   const receipt: VerificationReceipt = {
     sha,
     runId: effectiveRunId,
+    ...(input.wave !== undefined ? { wave: input.wave } : {}),
     createdAt,
     passed,
     drift,

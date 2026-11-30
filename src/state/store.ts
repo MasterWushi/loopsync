@@ -104,6 +104,8 @@ export const guardReceiptSchema = z.object({
 export const receiptSchema = z.object({
   sha: z.string().min(1),
   runId: z.string().default(""),
+  /** Wave that produced this receipt, when verification ran as part of a wave. */
+  wave: z.number().int().nonnegative().optional(),
   createdAt: z.string().default(() => new Date().toISOString()),
   passed: z.boolean(),
   drift: driftReceiptSchema,

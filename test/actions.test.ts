@@ -24,9 +24,11 @@ describe("actions", () => {
   it("registers every primitive exactly once", () => {
     expect(actions.map((action) => action.name)).toEqual([
       "probe",
+      "init",
       "start",
       "wave",
       "verify",
+      "receipt",
       "baseline",
       "drift",
       "pr",

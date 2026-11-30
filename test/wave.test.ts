@@ -1,12 +1,14 @@
 import { access, chmod, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeWave,
+  runWorkers,
   waveAction,
   waveInputSchema,
   type WaveDeps,
   type WaveInput,
+  type WorkerEntry,
 } from "../src/actions/wave.js";
 import { createWorktree } from "../src/git/worktree.js";
 import type { Tier1Check } from "../src/adapters/detector.js";
@@ -16,6 +18,7 @@ import {
   readTasks,
   runDirectory,
   tasksJsonSchema,
+  taskSchema,
   writeRunState,
   writeTasks,
   type Task,
@@ -36,6 +39,7 @@ interface Fixture {
 interface SetupOptions {
   tasks?: Array<Partial<Task> & { id: string; title: string }>;
   tier1?: Tier1Check[];
+  staggerMs?: number;
 }
 
 async function setupRun(root: string, options: SetupOptions = {}): Promise<Fixture> {
@@ -48,15 +52,15 @@ async function setupRun(root: string, options: SetupOptions = {}): Promise<Fixtu
   await git(repo, ["config", "user.email", "loopsync@example.test"]);
   await writeFixture(repo, "AGENTS.md", "# Agents\n\nTest instructions.\n");
   await writeFixture(repo, "README.md", "base\n");
-  await writeFixture(
-    repo,
-    "loopsync.json",
-    JSON.stringify({
-      verification: {
-        tier1: options.tier1 ?? [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
-      },
-    })
-  );
+  const config: Record<string, unknown> = {
+    verification: {
+      tier1: options.tier1 ?? [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
+    },
+  };
+  if (options.staggerMs !== undefined) {
+    config.wave = { fanoutStaggerMs: options.staggerMs };
+  }
+  await writeFixture(repo, "loopsync.json", JSON.stringify(config));
   await git(repo, ["add", "-A"]);
   await gitCommit(repo, "base");
   await git(repo, ["remote", "add", "origin", origin]);
@@ -200,6 +204,68 @@ describe("wave action", () => {
     expect(waits).toEqual([5000]);
     expect(result.passed).toBe(true);
     expect(result.action).toBe("advanced");
+  });
+
+  it("uses wave.fanoutStaggerMs from loopsync.json when deps do not set a stagger", async () => {
+    const fixture = await setupRun(root, {
+      staggerMs: 1234,
+      tasks: [
+        { id: "T1", title: "First" },
+        { id: "T2", title: "Second" },
+      ],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const waits: number[] = [];
+    const result = await executeWave(
+      waveInputSchema.parse({ runId: RUN_ID, harness: "claude", maxWorkers: 4, dryRun: false }),
+      { repoRoot: fixture.repo },
+      { delay: async (ms) => void waits.push(ms) }
+    );
+
+    expect(waits).toEqual([1234]);
+    expect(result.passed).toBe(true);
+    expect(result.action).toBe("advanced");
+  });
+
+  it("starts worker 1 immediately and workers 2..N at stagger intervals", async () => {
+    vi.useFakeTimers();
+    try {
+      const entries: WorkerEntry[] = ["T1", "T2", "T3"].map((id) => ({
+        task: taskSchema.parse({ id, title: `Task ${id}` }),
+        worktreePath: "/tmp/worktree",
+        branch: `loopsync/${id}`,
+        prompt: "",
+        logPath: `/tmp/${id}.log`,
+      }));
+      const started: string[] = [];
+      const done = runWorkers(
+        entries,
+        {
+          staggerMs: 5000,
+          delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        },
+        4,
+        async (entry) => {
+          started.push(entry.task.id);
+          return { task: entry.task, ok: true, commits: [] };
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toEqual(["T1"]);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(started).toEqual(["T1"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(started).toEqual(["T1", "T2"]);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(started).toEqual(["T1", "T2"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(started).toEqual(["T1", "T2", "T3"]);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails a task that changes a path outside ownedPaths", async () => {

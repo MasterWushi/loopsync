@@ -78,6 +78,12 @@ export const loopsyncConfigSchema = z.object({
         .default({}),
     })
     .default({}),
+  wave: z
+    .object({
+      /** Delay between worker starts; the first worker starts immediately. */
+      fanoutStaggerMs: z.number().int().nonnegative().default(5000),
+    })
+    .default({}),
   circuitBreakers: z
     .object({
       maxWaveRetries: z.number().int().positive().default(3),

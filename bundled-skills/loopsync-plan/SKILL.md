@@ -1,0 +1,68 @@
+---
+name: loopsync-plan
+description: Turn a pinned SPEC.md into a dependency-ordered tasks.json and a rendered EXECUTION.md for a loopsync run, with disjoint ownedPaths per wave. Read-only planning; never edits product code.
+---
+
+# loopsync-plan
+
+Produce a plan that a fresh-context worker can execute without this conversation.
+
+## Read first
+
+- `AGENTS.md` and `INVARIANTS.md`
+- `loopsync.json` or `loopsync.yaml` (protected paths, Tier 1 checks, budgets)
+- `.loopsync/runs/<run-id>/SPEC.md`
+
+## Procedure
+
+1. Run `loopsync probe --json` to learn the ecosystem, Tier 1 checks, and git base.
+2. Read SPEC.md. List its numbered criteria (`AC-1`, `AC-2`, ...) in order.
+3. Split the work into waves. Wave 0 has no dependencies. Tasks in the same wave
+   must be independent and own disjoint paths.
+4. Write `.loopsync/runs/<run-id>/tasks.json` with this shape:
+
+   ```json
+   {
+     "runId": "issue-42",
+     "specSha256": "<sha256 of SPEC.md>",
+     "baseBranch": "main",
+     "currentWave": 0,
+     "budget": {
+       "maxTurnsPerTask": 25,
+       "maxTaskWallClockSec": 900,
+       "maxRunWallClockSec": 3600,
+       "maxRunUsd": 15
+     },
+     "tasks": [
+       {
+         "id": "T1",
+         "wave": 0,
+         "title": "Add parser",
+         "dependsOn": [],
+         "ownedPaths": ["src/parser/**"],
+         "status": "pending",
+         "attempts": 0,
+         "failureHashes": [],
+         "commitSha": null
+       }
+     ]
+   }
+   ```
+
+5. Every task needs `id`, `wave`, `title`, `dependsOn`, `ownedPaths`, `status`,
+   `attempts`, `failureHashes`, and `commitSha`. Use the defaults shown above.
+6. `ownedPaths` must not overlap between tasks in the same wave. A later wave may
+   extend paths owned by an earlier task it `dependsOn`.
+7. Add test work as tasks with their own `ownedPaths`. Do not rely on an implicit
+   verification step.
+8. Render `.loopsync/runs/<run-id>/EXECUTION.md` from `tasks.json` with the loopsync
+   tooling. Never hand-edit it.
+9. Report the run id, task count, and wave count. Stop.
+
+## Rules
+
+- Read-only: never edit product code, tests, SPEC.md, or check results.
+- `SPEC.md` is immutable after the run starts. Change tasks, not criteria.
+- Each acceptance criterion must map to at least one task. Name it in the task title.
+- Never place a protected path from `loopsync.json` in `ownedPaths`.
+- Prefer fewer, thicker tasks over many trivial ones. Keep each task under 25 turns.
