@@ -2,8 +2,13 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Tier1Check } from "../adapters/detector.js";
+import {
+  DEFAULT_LOOPSYNC_CONFIG,
+  type LoopsyncConfig,
+  type Tier1Check,
+} from "../adapters/detector.js";
 import { redactSecrets } from "../guards/circuit-breaker.js";
+import { extractFailures } from "./extractor.js";
 
 export interface CommandResult {
   id: string;
@@ -46,11 +51,19 @@ function hashFailure(raw: string, cwd: string): string {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
+export interface RunTier1CheckOptions {
+  /** When set, failed checks use `verification.extractor` for a compact excerpt. */
+  config?: LoopsyncConfig;
+  fetch?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
+}
+
 export async function runTier1Check(
   check: Tier1Check,
   cwd: string,
   logDir: string,
-  maxChars = 4000
+  maxChars = 4000,
+  options: RunTier1CheckOptions = {}
 ): Promise<CommandResult> {
   await mkdir(logDir, { recursive: true });
   const fullLogPath = join(logDir, `${check.id}-${Date.now()}.log`);
@@ -76,7 +89,24 @@ export async function runTier1Check(
 
       const exitCode = code ?? 1;
       const passed = exitCode === 0;
-      const { truncated, excerpt } = truncateLoudly(redacted, fullLogPath, maxChars);
+      let truncated: boolean;
+      let excerpt: string;
+      if (passed) {
+        ({ truncated, excerpt } = truncateLoudly(redacted, fullLogPath, maxChars));
+      } else {
+        const extracted = await extractFailures({
+          raw: redacted,
+          fullLogPath,
+          maxChars,
+          config:
+            options.config?.verification.extractor ??
+            DEFAULT_LOOPSYNC_CONFIG.verification.extractor,
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+          ...(options.env ? { env: options.env } : {}),
+        });
+        truncated = extracted.truncated;
+        excerpt = extracted.excerpt;
+      }
 
       resolve({
         id: check.id,

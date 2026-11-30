@@ -177,7 +177,8 @@ export async function runVerify(input: VerifyInput, ctx: ActionContext): Promise
         check,
         cwd,
         logDir,
-        config.circuitBreakers.toolOutputMaxChars
+        config.circuitBreakers.toolOutputMaxChars,
+        { config }
       );
       tier1.push(result);
       if (check.required) {

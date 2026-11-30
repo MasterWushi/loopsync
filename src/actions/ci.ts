@@ -20,7 +20,7 @@ import {
   type CiRerunRecord,
   type RunState,
 } from "../state/store.js";
-import { truncateLoudly } from "../verify/tier1.js";
+import { extractFailures } from "../verify/extractor.js";
 import { defineAction } from "./define-action.js";
 
 export const ciInputSchema = z
@@ -108,7 +108,12 @@ export const ciAction = defineAction({
       const logPath = join(logDir, `ci-${run.databaseId}.log`);
       const redacted = redactSecrets(rawLog);
       await writeFileAtomic(logPath, redacted);
-      const { truncated, excerpt } = truncateLoudly(redacted, logPath, maxChars);
+      const extracted = await extractFailures({
+        raw: redacted,
+        fullLogPath: logPath,
+        maxChars,
+        config: config.verification.extractor,
+      });
       runs.push({
         databaseId: run.databaseId,
         name: run.name,
@@ -116,8 +121,8 @@ export const ciAction = defineAction({
         conclusion: run.conclusion,
         headSha: run.headSha,
         classification: classifyCiFailure(rawLog),
-        truncated,
-        excerpt,
+        truncated: extracted.truncated,
+        excerpt: extracted.excerpt,
         logPath,
       });
     }

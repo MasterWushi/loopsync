@@ -61,6 +61,52 @@ export const tier3ConfigSchema = z.object({
 
 export type Tier3Config = z.infer<typeof tier3ConfigSchema>;
 
+export const DEFAULT_EXTRACTOR_API_KEY_ENV = "LOOPSYNC_EXTRACTOR_API_KEY";
+export const DEFAULT_ROUTER_API_KEY_ENV = "LOOPSYNC_ROUTER_API_KEY";
+
+/** System 1 log extraction: turn a long failing log into a compact failure list. */
+export const extractorConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** OpenAI-compatible endpoint base, same shape as `verification.tier3.baseUrl`. */
+  baseUrl: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),
+  apiKeyEnv: z.string().min(1).default(DEFAULT_EXTRACTOR_API_KEY_ENV),
+  timeoutMs: z.number().int().positive().default(8000),
+});
+
+export type ExtractorConfig = z.infer<typeof extractorConfigSchema>;
+
+export const customToolSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().default(""),
+  readOnly: z.boolean().default(false),
+});
+
+export type CustomTool = z.infer<typeof customToolSchema>;
+
+/** Optional router that narrows a large custom tool set to the tools a task needs. */
+export const toolPruningConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  threshold: z.number().int().nonnegative().default(15),
+  baseUrl: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),
+  apiKeyEnv: z.string().min(1).default(DEFAULT_ROUTER_API_KEY_ENV),
+  timeoutMs: z.number().int().positive().default(5000),
+  customTools: z.array(customToolSchema).default([]),
+});
+
+export type ToolPruningConfig = z.infer<typeof toolPruningConfigSchema>;
+
+export const harnessConfigSchema = z
+  .object({
+    /** Let headless workers load the user's personal CLI settings, MCP servers, and plugins. */
+    inheritUserSettings: z.boolean().default(false),
+    toolPruning: toolPruningConfigSchema.default({}),
+  })
+  .default({});
+
+export type HarnessConfig = z.infer<typeof harnessConfigSchema>;
+
 export const DEFAULT_PROTECTED_PATHS = [
   ".github/workflows/**",
   "infra/terraform/**",
@@ -86,12 +132,7 @@ export const loopsyncConfigSchema = z.object({
       baselinePath: z.string().optional(),
     })
     .default({}),
-  harness: z
-    .object({
-      /** Let headless workers load the user's personal CLI settings, MCP servers, and plugins. */
-      inheritUserSettings: z.boolean().default(false),
-    })
-    .default({}),
+  harness: harnessConfigSchema,
   guards: z
     .object({
       protectedPaths: z.array(z.string()).default([...DEFAULT_PROTECTED_PATHS]),
@@ -107,6 +148,7 @@ export const loopsyncConfigSchema = z.object({
       tier1: z.array(tier1CheckSchema).default([]),
       tier2: tier2ConfigSchema.default({}),
       tier3: tier3ConfigSchema.default({}),
+      extractor: extractorConfigSchema.default({}),
     })
     .default({}),
   worktree: z

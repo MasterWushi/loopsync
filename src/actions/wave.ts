@@ -15,6 +15,7 @@ import { setupWorktree } from "../git/worktree-setup.js";
 import { assertInsideWorktree, createWorktree, removeWorktree } from "../git/worktree.js";
 import { evaluateFailureHash, matchesGlob, redactSecrets } from "../guards/circuit-breaker.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
+import { pruneTools } from "../harnesses/tool-pruner.js";
 import type { HarnessResult } from "../harnesses/types.js";
 import {
   logsDir,
@@ -411,6 +412,11 @@ async function launchWorker(
   }
 ): Promise<WorkerOutcome> {
   let result: HarnessResult;
+  const pruned = await pruneTools({
+    task: { id: entry.task.id, title: entry.task.title },
+    phase: "work",
+    config: options.config.harness.toolPruning,
+  });
   try {
     result = await getHarness(options.harness).launch({
       cwd: entry.worktreePath,
@@ -422,6 +428,7 @@ async function launchWorker(
       mcpConfigDir: options.mcpConfigDir,
       logPath: entry.logPath,
       inheritUserSettings: options.config.harness.inheritUserSettings,
+      extraAllowedTools: pruned.tools,
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
@@ -782,6 +789,11 @@ export async function executeWave(
         maxRetries: config.circuitBreakers.maxWaveRetries,
         ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
       });
+      const pruned = await pruneTools({
+        task: { id: entry.task.id, title: entry.task.title },
+        phase: "work",
+        config: config.harness.toolPruning,
+      });
       const argv = harness.buildArgv({
         cwd: entry.worktreePath,
         prompt,
@@ -792,6 +804,7 @@ export async function executeWave(
         mcpConfigDir,
         logPath: entry.logPath,
         inheritUserSettings: config.harness.inheritUserSettings,
+        extraAllowedTools: pruned.tools,
       });
       plan.push({
         taskId: entry.task.id,

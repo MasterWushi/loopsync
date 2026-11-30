@@ -16,6 +16,8 @@ export interface ClaudeLaunchOptions {
   permissionMode?: string;
   allowedTools?: readonly string[];
   inheritUserSettings?: boolean;
+  /** Pruned custom tools appended to the base allowlist (work mode only). */
+  extraAllowedTools?: readonly string[];
 }
 
 export interface ClaudeMcpConfigOptions {
@@ -41,6 +43,13 @@ function defaultMcpServerCommand(): { command: string; args: string[] } {
   return { command: "loopsync-mcp", args: [] };
 }
 
+/** loopsync MCP tools a worker may use; tool pruning never removes these in work phase. */
+export const CORE_LOOPSYNC_TOOLS = [
+  "mcp__loopsync__probe",
+  "mcp__loopsync__verify",
+  "mcp__loopsync__drift",
+] as const;
+
 /**
  * Tools a headless `dontAsk` worker may use: file edits, read-only git, and loopsync MCP.
  * loopsync itself commits the worker's changes.
@@ -55,9 +64,7 @@ export const CLAUDE_WORKER_ALLOWED_TOOLS = [
   "Bash(git status:*)",
   "Bash(git diff:*)",
   "Bash(git log:*)",
-  "mcp__loopsync__probe",
-  "mcp__loopsync__verify",
-  "mcp__loopsync__drift",
+  ...CORE_LOOPSYNC_TOOLS,
 ] as const;
 
 /** Write a temporary MCP config that points Claude Code at the loopsync stdio server. */
@@ -97,6 +104,9 @@ export async function writeClaudeMcpConfig(
  * user's output style in a real test.
  */
 export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
+  const allowedTools = [
+    ...new Set([...(options.allowedTools ?? []), ...(options.extraAllowedTools ?? [])]),
+  ];
   const isolate = options.inheritUserSettings !== true;
   return [
     "-p",
@@ -113,9 +123,7 @@ export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
     String(options.maxTurns ?? 25),
     "--max-budget-usd",
     String(options.maxBudgetUsd ?? 15),
-    ...(options.allowedTools?.length
-      ? ["--allowedTools", options.allowedTools.join(",")]
-      : []),
+    ...(allowedTools.length ? ["--allowedTools", allowedTools.join(",")] : []),
   ];
 }
 
@@ -157,7 +165,12 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
       maxBudgetUsd: options.maxBudgetUsd,
       permissionMode: options.mode === "plan" ? "plan" : "dontAsk",
       inheritUserSettings: options.inheritUserSettings,
-      ...(options.mode === "plan" ? {} : { allowedTools: CLAUDE_WORKER_ALLOWED_TOOLS }),
+      ...(options.mode === "plan"
+        ? {}
+        : {
+            allowedTools: CLAUDE_WORKER_ALLOWED_TOOLS,
+            extraAllowedTools: options.extraAllowedTools,
+          }),
     }),
   };
 }

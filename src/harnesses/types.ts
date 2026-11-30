@@ -22,6 +22,11 @@ export interface HarnessLaunchOptions {
    * Default false: a headless worker sees loopsync's MCP server only.
    */
   inheritUserSettings?: boolean;
+  /**
+   * Extra tools selected by `harness.toolPruning`. Harnesses that have an allowlist
+   * append them; harnesses without one ignore the field.
+   */
+  extraAllowedTools?: readonly string[];
 }
 
 export interface HarnessResult {
