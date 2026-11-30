@@ -49,6 +49,29 @@ loopsync loops run fix
 A run is sequential per issue: `start`, waves until every task is done, `verify`, then a Draft
 PR. It stops at the first circuit-breaker trip and never merges.
 
+## Worktree dependencies
+
+A new worktree has no `node_modules` or `.venv`, so loopsync links the main checkout's dependency
+directory into every worktree it creates (Node: `node_modules`, Python: `.venv`). The link is
+recorded in `<git-common-dir>/info/exclude`, so `git status` stays clean and no tracked file changes.
+Override or extend the setup in `loopsync.json`:
+
+```json
+{
+  "worktree": {
+    "setup": {
+      "linkPaths": ["node_modules", ".venv"],
+      "commands": [{ "id": "install", "cmd": "npm ci", "timeoutSec": 600 }]
+    }
+  }
+}
+```
+
+A configured `linkPaths` list replaces the ecosystem defaults; paths missing from the main checkout
+are skipped. Setup commands run in the new worktree through the Tier 1 runner: output is redacted
+and loudly truncated, the full log stays under `.loopsync/`, and a non-zero exit fails the operation
+with the command id, exit code, and log path.
+
 ## Development
 
 ```bash

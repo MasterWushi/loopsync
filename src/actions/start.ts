@@ -3,8 +3,9 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
-import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
+import { DEFAULT_LOOPSYNC_CONFIG, detectProject, loadLoopsyncConfig } from "../adapters/detector.js";
 import { assertNotCrossRepoPr, checkAuthAndRepo, fetchIssue } from "../git/github.js";
+import { setupWorktree } from "../git/worktree-setup.js";
 import { createWorktree } from "../git/worktree.js";
 import {
   executionPath,
@@ -118,6 +119,10 @@ export const startAction = defineAction({
       `origin/${baseBranch}`,
       runId
     );
+    await setupWorktree(repoRoot, worktree.path, config, await detectProject(repoRoot), {
+      logDir: join(runDir, "logs"),
+      maxChars: config.circuitBreakers.toolOutputMaxChars,
+    });
 
     const extracted = extractCriteria(issue.body);
     const criteria =
