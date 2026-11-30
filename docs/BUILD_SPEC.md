@@ -474,7 +474,7 @@ Execute these steps in order. After each step, run `npm run typecheck` and `npm 
 
 ### Step 2: Implement Circuit Breakers & Guards (`src/guards/circuit-breaker.ts`)
 1. **3x Identical Failure-Hash Abort:** Given a task's `failureHashes[]` and a new `failureHash`, return `{ abort: true, reason }` if the last 3 hashes match.
-2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified (unless `allowProtected: true`) or if `maxDiffFiles` / `maxDiffLines` is exceeded.
+2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified or if `maxDiffFiles` / `maxDiffLines` is exceeded.
 3. **Secret Redactor:** Compile regexes for common tokens (`ghp_`, `gho_`, `sk-`, `AKIA`, `Bearer ` high-entropy strings) and expose `redactSecrets(text: string): string` used before writing logs, receipts, or `pr-body.md`.
 
 ### Step 3: Implement Worktree & GitHub Lifecycle (`src/git/worktree.ts`, `src/git/github.ts`)

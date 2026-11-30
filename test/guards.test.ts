@@ -119,11 +119,11 @@ describe("checkDiffGuard", () => {
     expect(result.totalLines).toBe(3);
   });
 
-  it("allows protected paths when explicitly permitted", async () => {
+  it("allows only explicitly exempted protected paths", async () => {
     const result = await checkDiffGuard(dir, {
       baseSha,
       protectedPaths: [".github/workflows/**"],
-      allowProtected: true,
+      exemptPaths: [".github/workflows/ci.yml"],
     });
     expect(result.ok).toBe(true);
     expect(result.protectedMatches).toEqual([".github/workflows/ci.yml"]);
