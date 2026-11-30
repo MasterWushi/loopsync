@@ -197,6 +197,29 @@ describe("detectProject", () => {
     });
   });
 
+  it("fills every V2 section with disabled defaults for a V1 YAML config", async () => {
+    await writeFixture(
+      dir,
+      "loopsync.yaml",
+      ["version: 1", "verification:", "  tier1:", "    - id: t", "      cmd: echo t", ""].join("\n")
+    );
+    const config = await loadLoopsyncConfig(dir);
+    expect(config?.wave.fanoutStaggerMs).toBe(5000);
+    expect(config?.verification.tier2.enabled).toBe(false);
+    expect(config?.verification.tier3).toMatchObject({
+      enabled: false,
+      mode: "shadow",
+      minConfidence: 0.85,
+      evalLogPath: ".loopsync/judge-eval.jsonl",
+    });
+    expect(config?.verification.extractor.enabled).toBe(false);
+    expect(config?.harness.toolPruning).toMatchObject({
+      enabled: false,
+      threshold: 15,
+      customTools: [],
+    });
+  });
+
   it("returns null when no config exists", async () => {
     expect(await loadLoopsyncConfig(dir)).toBeNull();
     expect(DEFAULT_LOOPSYNC_CONFIG.guards.maxDiffFiles).toBe(40);

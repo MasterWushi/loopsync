@@ -16,8 +16,8 @@ coding harness (Claude Code, Codex CLI, Pi, OpenCode).
 
 ## Scope
 
-The Weekend MVP (spec §5) is done. V1 (spec §6) is in progress per `docs/V1_DESIGN.md`.
-Do not build V2 items.
+The Weekend MVP (spec §5) and V1 (spec §6, `docs/V1_DESIGN.md`) are done. V2 Tier 2 preview,
+Tier 3 shadow judge, log extraction, and tool pruning are built. All V2 config is opt-in.
 
 ## Layout
 
@@ -26,9 +26,10 @@ src/bin/          CLI (loopsync.ts) and MCP stdio server (loopsync-mcp.ts)
 src/actions/      defineAction + one file per primitive; registry.ts exports all
 src/adapters/     ecosystem detector, loopsync.json/yaml loader, shared types
 src/git/          drift (merge-tree), worktree lifecycle, gh wrapper
-src/verify/       Tier 1 runner, loud truncation, failure hashing
+src/verify/       Tier 1 runner, loud truncation, failure hashing; tier2.ts (preview),
+                  judge.ts (Tier 3), extractor.ts + chat-completion.ts (System 1 calls)
 src/guards/       circuit breakers, protected-path diff guard, secret redactor
-src/harnesses/    Claude Code and Codex headless launchers
+src/harnesses/    Claude Code, Codex, Pi, OpenCode launchers; tool-pruner.ts
 src/state/        .loopsync/runs/<id>/ state, tasks.json, receipts, EXECUTION.md render
 test/             vitest unit + integration tests
 ```
@@ -59,6 +60,8 @@ Keep the repo green: run `npm run typecheck && npm test` after each change.
 
 ## Runtime state in consumer repos
 
-- `.loopsync/runs/<run-id>/` — `SPEC.md`, `tasks.json`, `EXECUTION.md`, `receipts/<sha>.json`, `logs/`.
+- `.loopsync/runs/<run-id>/` — `SPEC.md`, `tasks.json`, `EXECUTION.md`, `receipts/<sha>.json`, `logs/`,
+  `artifacts/tier2/`.
+- `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
 - `.loopsync/` is always gitignored.

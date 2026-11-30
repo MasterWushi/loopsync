@@ -151,8 +151,9 @@ function usage(): string {
     "",
     "Commands:",
   ];
+  const width = Math.max(...actions.map((action) => action.name.length));
   for (const action of actions) {
-    lines.push(`  ${action.name.padEnd(8)} ${action.description}`);
+    lines.push(`  ${action.name.padEnd(width)} ${action.description}`);
   }
   lines.push("", "Global options:", "  --json      Print machine-readable JSON", "  --help      Show help");
   return lines.join("\n");

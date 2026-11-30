@@ -5,7 +5,7 @@ An open-source, stack-agnostic, GitHub-native agent substrate: CLI + MCP server 
 loopsync does not run models. It gives any coding harness (Claude Code, Codex CLI, Pi, OpenCode)
 repo isolation, closed-loop verification, durable on-disk state, and GitHub lifecycle automation.
 
-Status: **Weekend MVP done; V1 built.** See [`docs/BUILD_SPEC.md`](docs/BUILD_SPEC.md) and [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md).
+Status: **Weekend MVP done; V1 built; V2 verification tiers (Tier 2 preview, Tier 3 shadow judge) built.** See [`docs/BUILD_SPEC.md`](docs/BUILD_SPEC.md) and [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md).
 
 ## Primitives
 
@@ -14,6 +14,7 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | Command | Purpose |
 | :--- | :--- |
 | `loopsync probe` | Detect the ecosystem and Tier 1 checks; report git base metadata |
+| `loopsync init [--force]` | Detect the stack and CI hints; scaffold `AGENTS.md`, `CLAUDE.md`, `loopsync.json` |
 | `loopsync start --issue <N>` | Fetch the issue, create an isolated worktree, init run state |
 | `loopsync verify` | Run Tier 1 checks, drift check, protected-path guard; write a receipt |
 | `loopsync drift` | Side-effect-free `git merge-tree` drift check |
@@ -21,6 +22,9 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync wave --run-id <id>` | Run one wave: parallel workers in isolated worktrees, integrate, verify the candidate |
 | `loopsync reviews --run-id <id>` | Fetch unresolved PR review threads (GraphQL) |
 | `loopsync ci --run-id <id> [--rerun-infra]` | Fetch failed CI logs; rerun infra failures once |
+| `loopsync receipt [--sha <sha>] [--wave <n>]` | Show a past verification receipt as a Markdown table |
+| `loopsync preview` | Tier 2: start the preview server, capture ARIA snapshots, screenshots, console errors |
+| `loopsync judge-report` | Tier 3: compute judge calibration metrics and cutover readiness |
 | `loopsync baseline [--ref <base>]` | Record existing Tier 1 failures so `verify` subtracts them |
 | `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
 | `loopsync task list` / `add` / `set` / `retry` / `budget` | List, add, edit, retry, or budget a run's `tasks.json` |
@@ -87,6 +91,21 @@ with the command id, exit code, and log path.
 server, not your personal CLI settings, MCP servers, hooks, plugins, output styles, or global
 instruction files. Set it to `true` to let workers inherit them. See
 [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md) section 10 for the per-harness flags and remaining gaps.
+
+## V2 verification
+
+All V2 sections in `loopsync.json` are optional and disabled by default:
+
+| Key | Purpose |
+| :--- | :--- |
+| `wave.fanoutStaggerMs` | Delay between worker starts (default `5000`) so worker 1 warms the prompt cache |
+| `verification.tier2` | Preview server + `playwright-cli` captures (`previewCmd`, `readyUrl`, `routes`, `capture`) |
+| `verification.tier3` | OpenAI-compatible evidence judge (`baseUrl`, `model`, `apiKeyEnv`, `mode: shadow\|gated`) |
+| `verification.extractor` | System 1 failure extraction for logs over `toolOutputMaxChars` |
+| `harness.toolPruning` | Router that selects relevant `customTools` for each worker when there are more than `threshold` |
+
+Tier 3 runs in `shadow` mode by default: it logs to `.loopsync/judge-eval.jsonl` and never blocks.
+It can never pass a failing Tier 1 check.
 
 ## Development
 
