@@ -26,7 +26,7 @@ export type TelemetryEventKind =
   | "transcript.missing";
 
 /** Label kinds in `outcomes.jsonl`. */
-export type TelemetryOutcomeKind = "review" | "land" | "ci" | "judge_label";
+export type TelemetryOutcomeKind = "review" | "land" | "ci" | "judge_label" | "reverted";
 
 export interface TelemetryContextInput {
   readonly repoRoot: string;

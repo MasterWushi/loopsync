@@ -1,7 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { telemetryRoot } from "../paths.js";
 import { buildRunReport, topCounts, type CountEntry, type RunReport } from "./report.js";
-import { checkReverts, type RevertedOutcome } from "./revert.js";
+import { checkRevertsDetailed, type RevertedOutcome } from "./revert.js";
 
 const SAFE_RUN_ID = /^[A-Za-z0-9._-]+$/;
 
@@ -34,7 +34,7 @@ export interface TelemetryStats {
   landed: number;
   /** Runs with at least one `reverted` outcome (after the revert check). */
   reverted: number;
-  /** `reverted` outcomes appended by this call. */
+  /** `reverted` outcomes appended by this call; empty when telemetry is disabled. */
   newlyReverted: RevertedOutcome[];
   /** Malformed lines and records with `schema` > 1, over all runs. */
   skipped: number;
@@ -93,14 +93,15 @@ export async function buildStats(
   });
   if (options.limit !== undefined) reports = reports.slice(0, options.limit);
 
-  const newlyReverted =
+  const revertCheck =
     options.checkReverts === false
-      ? []
-      : await checkReverts(
+      ? { found: [], written: [] }
+      : await checkRevertsDetailed(
           repoRoot,
           reports.map((r) => r.runId),
           { enabled: options.enabled ?? true }
         );
+  const newlyReverted = revertCheck.written;
 
   let tasks = 0;
   let passedFirst = 0;
@@ -131,7 +132,7 @@ export async function buildStats(
     if (report.landedShas.length > 0) landed += 1;
     if (
       report.revertedShas.length > 0 ||
-      newlyReverted.some((r) => r.runId === report.runId)
+      revertCheck.found.some((r) => r.runId === report.runId)
     ) {
       reverted += 1;
     }

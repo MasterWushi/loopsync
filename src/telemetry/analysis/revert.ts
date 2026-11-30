@@ -65,11 +65,28 @@ async function findReverts(repoRoot: string, refs: string[]): Promise<Map<string
   for (const entry of out.split("\x1e")) {
     const [commit, body] = entry.split("\x1f");
     if (!commit || body === undefined) continue;
-    for (const match of body.matchAll(/This reverts commit ([0-9a-f]{7,64})/g)) {
+    // Only a whole 7-40 hex SHA; a longer hex or alphanumeric token is not a SHA.
+    for (const match of body.matchAll(/This reverts commit ([0-9a-f]{7,40})(?![0-9A-Za-z])/g)) {
       if (!reverts.has(match[1]!)) reverts.set(match[1]!, commit.trim());
     }
   }
   return reverts;
+}
+
+export interface RevertCheckResult {
+  /** Landed SHAs without a `reverted` outcome yet that have a revert commit. */
+  found: RevertedOutcome[];
+  /** The `reverted` outcomes this call appended; empty when telemetry is disabled. */
+  written: RevertedOutcome[];
+}
+
+/** {@link checkRevertsDetailed}, returning only the `reverted` outcomes it wrote. */
+export async function checkReverts(
+  repoRoot: string,
+  runIds: readonly string[],
+  options: RevertCheckOptions = {}
+): Promise<RevertedOutcome[]> {
+  return (await checkRevertsDetailed(repoRoot, runIds, options)).written;
 }
 
 /**
@@ -78,11 +95,12 @@ async function findReverts(repoRoot: string, refs: string[]): Promise<Map<string
  * `reverted` outcome per landed SHA that has none yet, so repeated calls append nothing new.
  * Never throws.
  */
-export async function checkReverts(
+export async function checkRevertsDetailed(
   repoRoot: string,
   runIds: readonly string[],
   options: RevertCheckOptions = {}
-): Promise<RevertedOutcome[]> {
+): Promise<RevertCheckResult> {
+  const result: RevertCheckResult = { found: [], written: [] };
   try {
     const pending: { runId: string; landedSha: string }[] = [];
     const refs = new Set<string>();
@@ -102,25 +120,27 @@ export async function checkReverts(
         if (base && (await refExists(repoRoot, `refs/heads/${base}`))) refs.add(base);
       }
     }
-    if (pending.length === 0) return [];
+    if (pending.length === 0) return result;
     const defaultBranch = await resolveDefaultBranch(repoRoot);
     if (defaultBranch) refs.add(defaultBranch);
     const reverts = await findReverts(repoRoot, [...refs]);
-    const appended: RevertedOutcome[] = [];
+    const enabled = options.enabled ?? true;
     for (const { runId, landedSha } of pending) {
       const revertSha = reverts.get(landedSha);
       if (!revertSha) continue;
       const ref = defaultBranch ?? "HEAD";
-      await appendTelemetry(
-        { repoRoot, runId, enabled: options.enabled ?? true },
-        "outcomes",
-        "reverted",
-        { landedSha, revertSha, ref }
-      );
-      appended.push({ runId, landedSha, revertSha, ref });
+      const outcome: RevertedOutcome = { runId, landedSha, revertSha, ref };
+      result.found.push(outcome);
+      if (!enabled) continue;
+      await appendTelemetry({ repoRoot, runId, enabled }, "outcomes", "reverted", {
+        landedSha,
+        revertSha,
+        ref,
+      });
+      result.written.push(outcome);
     }
-    return appended;
+    return result;
   } catch {
-    return [];
+    return result;
   }
 }

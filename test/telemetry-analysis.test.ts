@@ -209,6 +209,8 @@ describe("revert check", () => {
     // telemetry.enabled: false finds the revert but writes nothing.
     const disabled = await buildStats(repo, { enabled: false });
     expect(disabled.reverted).toBe(1);
+    expect(disabled.newlyReverted).toEqual([]);
+    expect(await checkReverts(repo, ["r1", "r2"], { enabled: false })).toEqual([]);
     expect(await readFile(join(repo, ".loopsync/telemetry/r1/outcomes.jsonl"), "utf8")).toBe(
       outcome("r1", landed)
     );
@@ -234,5 +236,45 @@ describe("revert check", () => {
     expect(reverted[0]).toMatchObject({ schema: 1, runId: "r1", landedSha: landed, revertSha });
     const r2 = await readFile(join(repo, ".loopsync/telemetry/r2/outcomes.jsonl"), "utf8");
     expect(r2).not.toContain('"reverted"');
+  });
+
+  it("accepts only 7-40 hex SHAs in revert messages", async () => {
+    const repo = await makeTempDir("loopsync-revert-sha-");
+    tempDirs.push(repo);
+    await initRepo(repo);
+    await writeFixture(repo, ".gitignore", ".loopsync/\n");
+    await git(repo, ["add", "."]);
+    await gitCommit(repo, "base");
+    const tooLong = "a".repeat(41);
+    const tooShort = "abcdef";
+    const withSuffix = "b".repeat(40);
+    const short = "c".repeat(7);
+    for (const sha of [tooLong, tooShort, `${withSuffix}xyz`, short]) {
+      await git(repo, [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "--allow-empty",
+        "-m",
+        `Revert\n\nThis reverts commit ${sha}.`,
+      ]);
+    }
+    const lines = [tooLong, tooShort, withSuffix, short]
+      .map((sha, i) =>
+        JSON.stringify({
+          schema: 1,
+          ts: "2026-11-05T00:00:00.000Z",
+          runId: `s${i}`,
+          kind: "land",
+          landedSha: sha,
+        })
+      );
+    for (const [i, line] of lines.entries()) {
+      await writeFixture(repo, `.loopsync/telemetry/s${i}/outcomes.jsonl`, `${line}\n`);
+    }
+    const written = await checkReverts(repo, ["s0", "s1", "s2", "s3"]);
+    expect(written.map((r) => r.landedSha)).toEqual([short]);
   });
 });

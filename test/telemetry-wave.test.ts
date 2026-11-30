@@ -173,6 +173,8 @@ describe("wave and verify telemetry", () => {
       harness: "claude",
       model: "claude-test-model",
       taskIds: ["T1", "T2"],
+      taskCount: 2,
+      attempts: { T1: 1, T2: 1 },
     });
     expect(kinds("attempt.start").map((event) => [event.taskId, event.attempt]).sort()).toEqual([
       ["T1", 1],

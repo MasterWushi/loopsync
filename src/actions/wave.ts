@@ -1355,6 +1355,8 @@ export async function executeWave(
     harness: input.harness,
     model: model ?? null,
     taskIds: runnable.map((task) => task.id),
+    taskCount: runnable.length,
+    attempts: Object.fromEntries(runnable.map((task) => [task.id, task.attempts + 1])),
     maxWorkers: input.maxWorkers,
   });
   const taskTelemetry = (task: Task): TelemetryContext =>

@@ -10,6 +10,7 @@ import {
   flushTelemetry,
   telemetryDirectory,
   telemetryStreamPath,
+  type TelemetryOutcomeKind,
 } from "../src/telemetry/index.js";
 import { makeTempDir, removeTempDir } from "./helpers.js";
 
@@ -69,6 +70,14 @@ describe("telemetry writer", () => {
     await emitOutcome(ctx, "land", { schema: 9, runId: "other", kind: "x", taskId: "T2" });
     const [record] = await readLines(telemetryStreamPath(dir, "r1", "outcomes"));
     expect(record).toMatchObject({ schema: 1, runId: "r1", kind: "land", taskId: "T2" });
+  });
+
+  it("accepts reverted as an outcome kind", async () => {
+    const ctx = createTelemetryContext({ repoRoot: dir, runId: "r1" });
+    const kind: TelemetryOutcomeKind = "reverted";
+    await emitOutcome(ctx, kind, { landedSha: "abc1234" });
+    const [record] = await readLines(telemetryStreamPath(dir, "r1", "outcomes"));
+    expect(record).toMatchObject({ kind: "reverted", landedSha: "abc1234" });
   });
 
   it("redacts secrets in every field and logs a redaction event", async () => {
