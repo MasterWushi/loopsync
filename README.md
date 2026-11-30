@@ -14,7 +14,7 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | Command | Purpose |
 | :--- | :--- |
 | `loopsync probe` | Detect the ecosystem and Tier 1 checks; report git base metadata |
-| `loopsync init [--force]` | Detect the stack and CI hints; scaffold `AGENTS.md`, `CLAUDE.md`, `loopsync.json` |
+| `loopsync init [--force] [--commit] [--verify] [--ready]` | Detect the stack and CI hints; scaffold `AGENTS.md`, `CLAUDE.md`, `loopsync.json` |
 | `loopsync start --issue <N>` | Fetch the issue, create an isolated worktree, init run state |
 | `loopsync verify` | Run Tier 1 checks, drift check, protected-path guard; write a receipt |
 | `loopsync drift` | Side-effect-free `git merge-tree` drift check |
@@ -31,6 +31,25 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 
 `loopsync init` also installs the four bundled agent skills into `.agents/skills/` and mirrors
 them into `.claude/skills/` as relative symlinks. Commit them so worktree workers can load them.
+
+### One-command onboarding
+
+```bash
+loopsync init --ready
+```
+
+`--ready` is shorthand for `--commit --verify`. It runs `init`, then a scoped commit, then
+`probe` and `verify`, and prints a summary: files written and skipped, the commit SHA, the
+detected ecosystem and checks, and the verify result.
+
+- `--commit` stages and commits only the paths `init` created or overwrote, with the message
+  `chore: initialize loopsync substrate`. It never runs `git add -A`. It uses
+  `git commit --only -- <paths>`, so unrelated dirty or pre-staged files and an existing
+  `CLAUDE.md` stay untouched. When nothing changed, it skips the commit and reports
+  `committed: false`.
+- `--verify` runs `probe` and `verify` against the repo root and adds both results to the
+  output. The command exits non-zero when `verify` fails; the init and commit results are still
+  reported.
 
 ## Loops
 

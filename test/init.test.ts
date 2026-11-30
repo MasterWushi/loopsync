@@ -1,10 +1,17 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { initAction } from "../src/actions/init.js";
+import { INIT_COMMIT_MESSAGE, initAction } from "../src/actions/init.js";
 import { loopsyncConfigSchema } from "../src/adapters/detector.js";
 import { BUNDLED_SKILL_NAMES } from "../src/harnesses/skills.js";
-import { makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
+import {
+  git,
+  gitCommit,
+  initRepo,
+  makeTempDir,
+  removeTempDir,
+  writeFixture,
+} from "./helpers.js";
 
 const PACKAGE_JSON = JSON.stringify({
   name: "fixture",
@@ -170,5 +177,124 @@ describe("init action", () => {
       /Could not parse \.github\/workflows\/bad\.yml:/
     );
     expect(await fileExists(join(dir, "AGENTS.md"))).toBe(true);
+  });
+
+  describe("commit and verify", () => {
+    const PASSING_PACKAGE_JSON = JSON.stringify({ name: "fixture", scripts: { test: "true" } });
+
+    async function seedRepo(): Promise<void> {
+      await initRepo(dir);
+      await git(dir, ["config", "user.name", "t"]);
+      await git(dir, ["config", "user.email", "t@t"]);
+      await writeFixture(dir, "package.json", PASSING_PACKAGE_JSON);
+      await writeFixture(dir, "CLAUDE.md", "# user claude\n");
+      await writeFixture(dir, "src/app.js", "export const a = 1;\n");
+      await git(dir, ["add", "-A"]);
+      await gitCommit(dir, "base");
+    }
+
+    async function committedPaths(): Promise<string[]> {
+      return (await git(dir, ["show", "--name-only", "--format=", "HEAD"]))
+        .split("\n")
+        .filter(Boolean)
+        .sort();
+    }
+
+    it("commits only the files init wrote and leaves user changes alone", async () => {
+      await seedRepo();
+      await writeFixture(dir, "src/app.js", "export const a = 2;\n"); // dirty, unstaged
+      await writeFixture(dir, "staged.txt", "staged\n");
+      await git(dir, ["add", "staged.txt"]); // pre-staged, unrelated
+      await writeFixture(dir, "notes.txt", "untracked\n");
+
+      const result = await initAction.handler({ commit: true }, { repoRoot: dir });
+
+      expect(result.commit?.committed).toBe(true);
+      expect(result.commit?.sha).toBe((await git(dir, ["rev-parse", "HEAD"])).trim());
+      expect(await git(dir, ["log", "-1", "--format=%s"])).toBe(`${INIT_COMMIT_MESSAGE}\n`);
+      expect(result.files.find((f) => f.path === "CLAUDE.md")?.status).toBe("skipped");
+
+      const paths = await committedPaths();
+      expect(paths).toContain("AGENTS.md");
+      expect(paths).toContain("loopsync.json");
+      for (const name of BUNDLED_SKILL_NAMES) {
+        expect(paths).toContain(`.agents/skills/${name}/SKILL.md`);
+        expect(paths.some((p) => p.startsWith(`.claude/skills/${name}`))).toBe(true);
+      }
+      for (const forbidden of ["CLAUDE.md", "src/app.js", "staged.txt", "notes.txt"]) {
+        expect(paths).not.toContain(forbidden);
+      }
+
+      expect(await readFile(join(dir, "CLAUDE.md"), "utf8")).toBe("# user claude\n");
+      const status = await git(dir, ["status", "--porcelain"]);
+      expect(status).toContain(" M src/app.js");
+      expect(status).toContain("A  staged.txt");
+      expect(status).toContain("?? notes.txt");
+      expect(result.markdown).toContain(`Commit: ${result.commit?.sha}`);
+    });
+
+    it("is a clean no-op when re-run on an initialized repo", async () => {
+      await seedRepo();
+      await initAction.handler({ commit: true }, { repoRoot: dir });
+      const head = (await git(dir, ["rev-parse", "HEAD"])).trim();
+
+      const again = await initAction.handler({ commit: true }, { repoRoot: dir });
+      expect(again.files.every((f) => f.status === "skipped")).toBe(true);
+      expect(again.commit).toEqual({ committed: false, sha: null, paths: [] });
+      expect((await git(dir, ["rev-parse", "HEAD"])).trim()).toBe(head);
+      expect(await git(dir, ["status", "--porcelain"])).toBe("");
+    });
+
+    it("--ready runs init, scoped commit, probe and verify", async () => {
+      await seedRepo();
+
+      const result = await initAction.handler({ ready: true }, { repoRoot: dir });
+
+      expect(result.commit?.committed).toBe(true);
+      // loopsync.json now exists, so probe reads checks from it.
+      expect(result.probe?.ecosystem).toBe("custom");
+      expect(result.probe?.config.present).toBe(true);
+      expect(result.probe?.checks.map((c) => c.id)).toEqual(["test"]);
+      // Verify ran against the init commit.
+      expect(result.verify?.sha).toBe(result.commit?.sha);
+      expect(result.verify?.passed).toBe(true);
+      expect(result.verify?.tier1.map((c) => c.id)).toEqual(["test"]);
+      expect(result.passed).toBe(true);
+      expect(result.markdown).toContain("Probe: ecosystem custom; checks: test");
+      expect(result.markdown).toContain("Verify: PASS");
+    });
+
+    it("--verify reports failure while keeping init results", async () => {
+      await seedRepo();
+      await writeFixture(
+        dir,
+        "package.json",
+        JSON.stringify({ name: "fixture", scripts: { test: "false" } })
+      );
+      await git(dir, ["commit", "-am", "failing test"]);
+
+      const result = await initAction.handler({ ready: true }, { repoRoot: dir });
+
+      expect(result.commit?.committed).toBe(true);
+      expect(result.verify?.passed).toBe(false);
+      expect(result.passed).toBe(false);
+      expect(result.markdown).toContain("Verify: FAIL");
+    });
+
+    it("refuses --commit outside a git repository before writing files", async () => {
+      await writeFixture(dir, "package.json", PASSING_PACKAGE_JSON);
+      await expect(initAction.handler({ commit: true }, { repoRoot: dir })).rejects.toThrow(
+        /needs a git repository/
+      );
+      expect(await fileExists(join(dir, "AGENTS.md"))).toBe(false);
+    });
+
+    it("leaves output unchanged when neither flag is set", async () => {
+      await writeFixture(dir, "package.json", PASSING_PACKAGE_JSON);
+      const result = await initAction.handler({}, { repoRoot: dir });
+      expect(result).not.toHaveProperty("commit");
+      expect(result).not.toHaveProperty("markdown");
+      expect(result).not.toHaveProperty("passed");
+    });
   });
 });

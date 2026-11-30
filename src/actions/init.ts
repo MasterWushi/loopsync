@@ -2,7 +2,9 @@ import { access, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { defineAction } from "./define-action.js";
+import { defineAction, type ActionContext } from "./define-action.js";
+import { probeAction, type ProbeResult } from "./probe.js";
+import { runVerify, type VerifyResult } from "./verify.js";
 import {
   detectProject,
   loopsyncConfigSchema,
@@ -17,6 +19,12 @@ export const initInputSchema = z
   .object({
     force: z.boolean().default(false),
     dryRun: z.boolean().default(false),
+    /** Stage and commit only the files this run created or overwrote. */
+    commit: z.boolean().default(false),
+    /** Run `probe` and `verify` after init (and after the commit). */
+    verify: z.boolean().default(false),
+    /** Shorthand for `commit` + `verify`. */
+    ready: z.boolean().default(false),
   })
   .strict();
 
@@ -27,13 +35,28 @@ export interface InitFileResult {
   status: InitFileStatus;
 }
 
+export interface InitCommitResult {
+  committed: boolean;
+  sha: string | null;
+  paths: string[];
+}
+
 export interface InitResult {
   ecosystem: DetectedProject["ecosystem"];
   tier1: Tier1Check[];
   ciHints: string[];
   files: InitFileResult[];
   warnings: string[];
+  commit?: InitCommitResult;
+  probe?: ProbeResult;
+  verify?: VerifyResult;
+  /** Present only when `verify` ran; mirrors `verify.passed` so the CLI exits non-zero on failure. */
+  passed?: boolean;
+  /** Human summary, present only when `commit` or `verify` ran. */
+  markdown?: string;
 }
+
+export const INIT_COMMIT_MESSAGE = "chore: initialize loopsync substrate";
 
 const MAX_CI_HINTS = 20;
 
@@ -232,12 +255,84 @@ function renderLoopsyncJson(defaultBranch: string, checks: Tier1Check[]): string
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+/**
+ * Commit exactly the paths init wrote. Never `git add -A`; `--only` keeps any
+ * unrelated pre-staged changes out of the commit (they stay staged).
+ */
+async function commitInitFiles(repoRoot: string, paths: string[]): Promise<InitCommitResult> {
+  if (paths.length === 0) {
+    return { committed: false, sha: null, paths: [] };
+  }
+  await gitOutput(repoRoot, ["add", "--", ...paths]);
+  try {
+    await gitOutput(repoRoot, ["diff", "--cached", "--quiet", "--", ...paths]);
+    // Exit 0: the written files match HEAD, so there is nothing to commit.
+    return { committed: false, sha: null, paths: [] };
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 1) {
+      throw error;
+    }
+  }
+  const changed = (
+    await gitOutput(repoRoot, ["diff", "--cached", "--name-only", "--", ...paths])
+  )
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  await gitOutput(repoRoot, ["commit", "--only", "-m", INIT_COMMIT_MESSAGE, "--", ...paths]);
+  const sha = (await gitOutput(repoRoot, ["rev-parse", "HEAD"])).trim();
+  return { committed: true, sha, paths: changed };
+}
+
+function renderInitSummary(result: InitResult): string {
+  const lines: string[] = ["# loopsync init", ""];
+  const written = result.files.filter((file) => file.status !== "skipped");
+  const skipped = result.files.filter((file) => file.status === "skipped");
+  lines.push(`Files written (${written.length}):`);
+  lines.push(...(written.length ? written.map((f) => `- ${f.status}: ${f.path}`) : ["- none"]));
+  lines.push(`Files skipped (${skipped.length}):`);
+  lines.push(...(skipped.length ? skipped.map((f) => `- ${f.path}`) : ["- none"]));
+  if (result.commit) {
+    lines.push(
+      "",
+      result.commit.committed
+        ? `Commit: ${result.commit.sha} (${result.commit.paths.length} paths)`
+        : "Commit: skipped (nothing to commit)"
+    );
+  }
+  if (result.probe) {
+    const checks = result.probe.checks.map((check) => check.id).join(", ") || "none";
+    lines.push("", `Probe: ecosystem ${result.probe.ecosystem}; checks: ${checks}`);
+  }
+  if (result.verify) {
+    lines.push(`Verify: ${result.verify.passed ? "PASS" : "FAIL"}`);
+    for (const check of result.verify.tier1) {
+      lines.push(`- ${check.id}: ${check.passed || check.passedWithBaseline ? "pass" : "fail"}`);
+    }
+    lines.push(`Receipt: ${result.verify.receiptPath}`);
+  }
+  for (const warning of result.warnings) {
+    lines.push(`Warning: ${warning}`);
+  }
+  return lines.join("\n");
+}
+
 export const initAction = defineAction({
   name: "init",
   description:
     "Scaffold AGENTS.md, CLAUDE.md, loopsync.json, and bundled agent skills from detected checks and CI workflow hints.",
   inputSchema: initInputSchema,
   async handler(input, ctx): Promise<InitResult> {
+    const wantCommit = input.commit || input.ready;
+    const wantVerify = input.verify || input.ready;
+    if (wantCommit && !input.dryRun) {
+      // Fail before writing anything if the commit cannot happen.
+      try {
+        await gitOutput(ctx.repoRoot, ["rev-parse", "--show-toplevel"]);
+      } catch {
+        throw new Error(`--commit needs a git repository; ${ctx.repoRoot} is not one.`);
+      }
+    }
     const detected = await detectProject(ctx.repoRoot);
     const warnings: string[] = [];
     const ciHints = await collectCiHints(ctx.repoRoot, warnings);
@@ -271,14 +366,33 @@ export const initAction = defineAction({
 
     if (input.dryRun) {
       warnings.push("Dry run: no files were written.");
+      if (wantCommit || wantVerify) {
+        warnings.push("Dry run: commit and verify were skipped.");
+      }
     }
 
-    return {
+    const result: InitResult = {
       ecosystem: detected.ecosystem,
       tier1: detected.checks,
       ciHints,
       files,
       warnings,
     };
+    if (input.dryRun || (!wantCommit && !wantVerify)) {
+      return result;
+    }
+
+    if (wantCommit) {
+      const paths = files.filter((file) => file.status !== "skipped").map((file) => file.path);
+      result.commit = await commitInitFiles(ctx.repoRoot, paths);
+    }
+    if (wantVerify) {
+      const stepCtx: ActionContext = { repoRoot: ctx.repoRoot, signal: ctx.signal };
+      result.probe = await probeAction.handler({}, stepCtx);
+      result.verify = await runVerify({}, stepCtx);
+      result.passed = result.verify.passed;
+    }
+    result.markdown = renderInitSummary(result);
+    return result;
   },
 });
