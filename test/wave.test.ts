@@ -11,6 +11,7 @@ import {
   type WorkerEntry,
 } from "../src/actions/wave.js";
 import { createWorktree } from "../src/git/worktree.js";
+import { loopsyncCliVerifyCommand } from "../src/harnesses/mcp.js";
 import type { Tier1Check } from "../src/adapters/detector.js";
 import {
   logsDir,
@@ -519,6 +520,16 @@ describe("wave action", () => {
 
     const after = await readRunState(fixture.repo, RUN_ID);
     expect(after.startedAt).toBe(startedAt);
+  });
+
+  it("--dry-run gives Pi workers the CLI verify rule", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+    const input = waveInputSchema.parse({ runId: RUN_ID, harness: "pi", dryRun: true });
+    const result = await waveAction.handler(input, { repoRoot: fixture.repo });
+
+    const prompt = result.plan[0]?.argv.args.at(-1) ?? "";
+    expect(prompt).toContain(loopsyncCliVerifyCommand());
+    expect(prompt).not.toContain("MCP tool");
   });
 
   it("fails the task and restores the candidate on a cherry-pick conflict", async () => {

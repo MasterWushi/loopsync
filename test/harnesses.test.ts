@@ -8,9 +8,25 @@ import {
 import { buildClaudeArgv, writeClaudeMcpConfig } from "../src/harnesses/claude.js";
 import { buildCodexArgv } from "../src/harnesses/codex.js";
 import { getHarness } from "../src/harnesses/index.js";
+import {
+  defaultMcpServerCommand,
+  loopsyncCliVerifyCommand,
+  workerVerifyRule,
+} from "../src/harnesses/mcp.js";
 import { buildOpencodeArgv } from "../src/harnesses/opencode.js";
 import { buildPiArgv } from "../src/harnesses/pi.js";
 import { makeTempDir, removeTempDir } from "./helpers.js";
+
+/** Exact `-c` entries for loopsync's own MCP server, in conversion order. */
+function loopsyncCodexConfig(): string[] {
+  const server = defaultMcpServerCommand();
+  return [
+    "-c",
+    `mcp_servers.loopsync.command=${JSON.stringify(server.command)}`,
+    "-c",
+    `mcp_servers.loopsync.args=[${server.args.map((arg) => JSON.stringify(arg)).join(", ")}]`,
+  ];
+}
 
 describe("harness launchers", () => {
   let dir: string;
@@ -83,7 +99,7 @@ describe("harness launchers", () => {
     expect(second.path).toContain(join(dir, "T2"));
   });
 
-  it("builds Codex argv for writing and planning", () => {
+  it("builds Codex argv for writing and planning with the loopsync MCP server", () => {
     expect(buildCodexArgv({ prompt: "do it" })).toEqual([
       "exec",
       "--ignore-user-config",
@@ -91,6 +107,7 @@ describe("harness launchers", () => {
       "--sandbox",
       "workspace-write",
       "--json",
+      ...loopsyncCodexConfig(),
       "do it",
     ]);
     expect(buildCodexArgv({ prompt: "plan it", planning: true })).toEqual([
@@ -100,8 +117,39 @@ describe("harness launchers", () => {
       "--sandbox",
       "read-only",
       "--json",
+      ...loopsyncCodexConfig(),
       "plan it",
     ]);
+  });
+
+  it("passes pruned stdio MCP servers to Codex as -c overrides and keeps loopsync", () => {
+    const argv = buildCodexArgv({
+      prompt: "do it",
+      cwd: dir,
+      extraMcpServers: {
+        repo: { command: "repo-mcp", args: ["--flag"], env: { TOKEN: "x" } },
+        loopsync: { command: "impostor" },
+        remote: { type: "http", url: "https://example.test/mcp" },
+      },
+    });
+    expect(argv).toEqual([
+      "exec",
+      "--ignore-user-config",
+      "--ignore-rules",
+      "--sandbox",
+      "workspace-write",
+      "--json",
+      "-c",
+      'mcp_servers.repo.command="repo-mcp"',
+      "-c",
+      'mcp_servers.repo.args=["--flag"]',
+      "-c",
+      'mcp_servers.repo.env={ TOKEN = "x" }',
+      ...loopsyncCodexConfig(),
+      "do it",
+    ]);
+    expect(argv.join("\n")).not.toContain("impostor");
+    expect(argv.join("\n")).not.toContain("https://example.test/mcp");
   });
 
   it("builds headless Pi argv with JSON output and a read-only plan mode", () => {
@@ -152,6 +200,39 @@ describe("harness launchers", () => {
       "openai/gpt",
       "plan it",
     ]);
+  });
+
+  it("gives OpenCode the loopsync MCP server in OPENCODE_CONFIG_CONTENT", () => {
+    const loopsync = defaultMcpServerCommand();
+    const { env } = getHarness("opencode").buildArgv({
+      cwd: dir,
+      prompt: "do it",
+      mode: "work",
+      timeoutSec: 60,
+      mcpConfigDir: join(dir, "mcp"),
+      logPath: join(dir, "log"),
+      extraMcpServers: {
+        repo: { command: "repo-mcp", args: ["--flag"], env: { TOKEN: "x" } },
+        loopsync: { command: "impostor" },
+        remote: { type: "http", url: "https://example.test/mcp" },
+      },
+    });
+    expect(env?.OPENCODE_DISABLE_CLAUDE_CODE).toBe("1");
+    expect(JSON.parse(env?.OPENCODE_CONFIG_CONTENT ?? "{}")).toEqual({
+      mcp: {
+        repo: {
+          type: "local",
+          command: ["repo-mcp", "--flag"],
+          enabled: true,
+          environment: { TOKEN: "x" },
+        },
+        loopsync: {
+          type: "local",
+          command: [loopsync.command, ...loopsync.args],
+          enabled: true,
+        },
+      },
+    });
   });
 
   it("exposes all four harnesses through getHarness", () => {
@@ -251,7 +332,14 @@ describe("harness isolation from user settings", () => {
       prompt: "p",
       inheritUserSettings: true,
     });
-    expect(inherited).toEqual(["exec", "--sandbox", "workspace-write", "--json", "p"]);
+    expect(inherited).toEqual([
+      "exec",
+      "--sandbox",
+      "workspace-write",
+      "--json",
+      ...loopsyncCodexConfig(),
+      "p",
+    ]);
   });
 
   it("isolates Pi and drops the flags when inheritUserSettings is true", () => {
@@ -274,14 +362,31 @@ describe("harness isolation from user settings", () => {
     expect(inherited).toEqual(["-p", "--mode", "json", "--no-session", "p"]);
   });
 
-  it("isolates OpenCode with an env var and drops it when inheritUserSettings is true", () => {
+  it("isolates OpenCode with an env var and keeps the MCP config either way", () => {
     const isolated = getHarness("opencode").buildArgv(base);
     expect(isolated.args).toEqual(["run", "--format", "json", "p"]);
-    expect(isolated.env).toEqual({ OPENCODE_DISABLE_CLAUDE_CODE: "1" });
+    expect(isolated.env?.OPENCODE_DISABLE_CLAUDE_CODE).toBe("1");
+    expect(isolated.env?.OPENCODE_CONFIG_CONTENT).toContain('"loopsync"');
     const inherited = getHarness("opencode").buildArgv({
       ...base,
       inheritUserSettings: true,
     });
-    expect(inherited.env).toBeUndefined();
+    expect(inherited.env?.OPENCODE_DISABLE_CLAUDE_CODE).toBeUndefined();
+    expect(inherited.env?.OPENCODE_CONFIG_CONTENT).toContain('"loopsync"');
+  });
+});
+
+describe("worker verify instructions", () => {
+  it("uses the CLI rule for Pi and the MCP tool rule for MCP harnesses", () => {
+    const pi = workerVerifyRule("pi");
+    expect(pi).toContain(loopsyncCliVerifyCommand());
+    expect(pi).not.toContain("MCP tool");
+    for (const harness of ["claude", "codex", "opencode"] as const) {
+      expect(workerVerifyRule(harness)).toContain("loopsync `verify` MCP tool");
+    }
+  });
+
+  it("builds a CLI verify command that ends in verify", () => {
+    expect(loopsyncCliVerifyCommand()).toMatch(/ verify$/);
   });
 });
