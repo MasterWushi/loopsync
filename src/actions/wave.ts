@@ -17,7 +17,7 @@ import { evaluateFailureHash, matchesGlob, redactSecrets } from "../guards/circu
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
 import { workerVerifyRule } from "../harnesses/mcp.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
-import type { HarnessResult } from "../harnesses/types.js";
+import type { HarnessCommand, HarnessResult } from "../harnesses/types.js";
 import {
   logsDir,
   readReceipt,
@@ -459,6 +459,25 @@ function workerMcpConfigDir(mcpConfigDir: string, taskId: string): string {
   return join(mcpConfigDir, taskId.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_"));
 }
 
+/**
+ * `wave --dry-run` can print or copy the plan. Keep env names visible for debugging but hide
+ * their values, and pass argv through the secret redactor (prompts and Codex inline env can
+ * otherwise carry credentials).
+ */
+function redactPlannedCommand(command: HarnessCommand): HarnessCommand {
+  return {
+    cmd: command.cmd,
+    args: command.args.map((arg) => redactSecrets(arg)),
+    ...(command.env
+      ? {
+          env: Object.fromEntries(
+            Object.keys(command.env).map((name) => [name, "<redacted>"])
+          ),
+        }
+      : {}),
+  };
+}
+
 /** Launch at most `maxWorkers` workers in parallel, with a stagger between starts. */
 export async function runWorkers(
   entries: WorkerEntry[],
@@ -814,19 +833,21 @@ export async function executeWave(
         config: config.harness.toolPruning,
         cwd: repoRoot,
       });
-      const argv = harness.buildArgv({
-        cwd: entry.worktreePath,
-        prompt,
-        mode: "work",
-        maxTurns: tasksJson.budget.maxTurnsPerTask,
-        maxBudgetUsd: tasksJson.budget.maxRunUsd,
-        timeoutSec,
-        mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
-        logPath: entry.logPath,
-        inheritUserSettings: config.harness.inheritUserSettings,
-        extraAllowedTools: pruned.tools,
-        extraMcpServers: pruned.servers,
-      });
+      const argv = redactPlannedCommand(
+        harness.buildArgv({
+          cwd: entry.worktreePath,
+          prompt,
+          mode: "work",
+          maxTurns: tasksJson.budget.maxTurnsPerTask,
+          maxBudgetUsd: tasksJson.budget.maxRunUsd,
+          timeoutSec,
+          mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
+          logPath: entry.logPath,
+          inheritUserSettings: config.harness.inheritUserSettings,
+          extraAllowedTools: pruned.tools,
+          extraMcpServers: pruned.servers,
+        })
+      );
       plan.push({
         taskId: entry.task.id,
         title: entry.task.title,

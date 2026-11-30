@@ -1,5 +1,5 @@
 import { launchHarness } from "./launch.js";
-import { codexMcpConfigArgs, convertMcpServers, type McpServerDefinitions } from "./mcp.js";
+import { codexMcpConfig, convertMcpServers, type McpServerDefinitions } from "./mcp.js";
 import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
 
 export interface CodexLaunchOptions {
@@ -27,30 +27,47 @@ export interface CodexLaunchOptions {
  * loopsync's MCP server (and the pruned repo servers) are added as `-c mcp_servers.<name>...`
  * overrides. Verified on 0.172.0: these apply even with `--ignore-user-config`, and Codex MCP
  * servers run outside the sandbox. Only stdio servers convert; url servers are skipped.
+ * Server env values stay out of argv: `env_vars = ["KEY", ...]` forwards them from the Codex
+ * process environment, which the harness launcher fills in through `HarnessCommand.env`.
+ * `buildCodexArgv` returns args only, so a caller that wants forwarded env must use the
+ * harness launcher.
  */
 export function buildCodexArgv(options: CodexLaunchOptions): string[] {
+  return buildCodexSpawn(options).args;
+}
+
+function buildCodexSpawn(options: CodexLaunchOptions): {
+  args: string[];
+  env: Record<string, string>;
+} {
   const isolate = options.inheritUserSettings !== true;
   const { servers } = convertMcpServers(options.extraMcpServers);
-  return [
-    "exec",
-    ...(isolate ? ["--ignore-user-config", "--ignore-rules"] : []),
-    "--sandbox",
-    options.planning ? "read-only" : "workspace-write",
-    "--json",
-    ...codexMcpConfigArgs(servers),
-    options.prompt,
-  ];
+  const mcp = codexMcpConfig(servers);
+  return {
+    args: [
+      "exec",
+      ...(isolate ? ["--ignore-user-config", "--ignore-rules"] : []),
+      "--sandbox",
+      options.planning ? "read-only" : "workspace-write",
+      "--json",
+      ...mcp.args,
+      options.prompt,
+    ],
+    env: mcp.env,
+  };
 }
 
 export function buildCodexHarnessArgv(options: HarnessLaunchOptions): HarnessCommand {
+  const spawnConfig = buildCodexSpawn({
+    prompt: options.prompt,
+    planning: options.mode === "plan",
+    inheritUserSettings: options.inheritUserSettings,
+    ...(options.extraMcpServers ? { extraMcpServers: options.extraMcpServers } : {}),
+  });
   return {
     cmd: process.env.LOOPSYNC_CODEX_BIN || "codex",
-    args: buildCodexArgv({
-      prompt: options.prompt,
-      planning: options.mode === "plan",
-      inheritUserSettings: options.inheritUserSettings,
-      ...(options.extraMcpServers ? { extraMcpServers: options.extraMcpServers } : {}),
-    }),
+    args: spawnConfig.args,
+    ...(Object.keys(spawnConfig.env).length > 0 ? { env: spawnConfig.env } : {}),
   };
 }
 

@@ -18,6 +18,13 @@ export interface ConvertedMcpServers {
   skipped: string[];
 }
 
+export interface CodexMcpConfig {
+  /** `-c` override args. Env values travel separately, never in these args. */
+  args: string[];
+  /** Values Codex forwards from its own environment to the MCP server processes. */
+  env: Record<string, string>;
+}
+
 const LOOPSYNC_SERVER_NAME = "loopsync";
 const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
 const SHELL_SAFE_TOKEN = /^[A-Za-z0-9_@%+=:,./-]+$/;
@@ -119,18 +126,41 @@ export function convertMcpServers(extraServers?: McpServerDefinitions): Converte
   return { servers, skipped };
 }
 
-/** `codex exec -c` overrides for stdio MCP servers; values parse as TOML. */
-export function codexMcpConfigArgs(servers: Record<string, StdioMcpServer>): string[] {
+/**
+ * Build `codex exec -c` overrides for stdio MCP servers.
+ *
+ * Env values never go into argv: Codex `env_vars = ["KEY", ...]` forwards the named
+ * variables from the Codex process environment, so the harness supplies the values in its
+ * spawn env. Codex forwards by name only, so two servers cannot see different values for the
+ * same key. If that collision happens, the later server falls back to an inline `.env` table
+ * and keeps its values in argv; that is the one case where a server's env is not private.
+ */
+export function codexMcpConfig(servers: Record<string, StdioMcpServer>): CodexMcpConfig {
   const args: string[] = [];
+  const env: Record<string, string> = {};
+  const forwarded = new Map<string, string>();
   for (const [name, server] of Object.entries(servers)) {
     const prefix = `mcp_servers.${tomlKey(name)}`;
     args.push("-c", `${prefix}.command=${quoted(server.command)}`);
     args.push("-c", `${prefix}.args=${tomlStringArray(server.args)}`);
-    if (server.env) {
-      args.push("-c", `${prefix}.env=${tomlInlineTable(server.env)}`);
+    const serverEnv = Object.entries(server.env ?? {});
+    if (serverEnv.length === 0) {
+      continue;
     }
+    const conflict = serverEnv.some(
+      ([key, value]) => forwarded.has(key) && forwarded.get(key) !== value
+    );
+    if (conflict) {
+      args.push("-c", `${prefix}.env=${tomlInlineTable(server.env ?? {})}`);
+      continue;
+    }
+    for (const [key, value] of serverEnv) {
+      forwarded.set(key, value);
+      env[key] = value;
+    }
+    args.push("-c", `${prefix}.env_vars=${tomlStringArray(serverEnv.map(([key]) => key))}`);
   }
-  return args;
+  return { args, env };
 }
 
 /** Inline `OPENCODE_CONFIG_CONTENT` JSON for stdio MCP servers, merged over the user config. */

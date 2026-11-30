@@ -532,6 +532,27 @@ describe("wave action", () => {
     expect(prompt).not.toContain("MCP tool");
   });
 
+  it("--dry-run redacts secrets in argv and hides harness env values", async () => {
+    const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+    const secret = "sk-ant-abcdefghijklmnopqrst";
+    const input = waveInputSchema.parse({
+      runId: RUN_ID,
+      harness: "opencode",
+      dryRun: true,
+      promptSuffix: `Use ${secret} for the check.`,
+    });
+    const result = await waveAction.handler(input, { repoRoot: fixture.repo });
+
+    const argv = result.plan[0]?.argv;
+    expect(argv?.env).toEqual({
+      OPENCODE_DISABLE_CLAUDE_CODE: "<redacted>",
+      OPENCODE_CONFIG_CONTENT: "<redacted>",
+    });
+    const printed = JSON.stringify(result.plan);
+    expect(printed).not.toContain(secret);
+    expect(printed).toContain("[REDACTED:anthropic-key]");
+  });
+
   it("fails the task and restores the candidate on a cherry-pick conflict", async () => {
     const fixture = await setupRun(root, {
       tasks: [

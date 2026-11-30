@@ -176,10 +176,12 @@ isolation its CLI supports.
   deliberately configure a CLI globally. Pruned repo MCP servers are still written to the config.
 - `harness.toolPruning` gives each worker only the servers of the selected custom tools (from
   `harness.toolPruning.mcpServers`, else `.mcp.json`): Claude writes them to its own temporary
-  config file, Codex receives them as `-c` overrides, and OpenCode receives them in
+  config file, Codex receives `-c` overrides with env values forwarded through the spawn
+  environment (`env_vars`, never argv), and OpenCode receives them in
   `OPENCODE_CONFIG_CONTENT`, so concurrent workers never share a config. Pi has no per-launch
   MCP config and gets none; its prompt tells it to run `loopsync verify`.
 - Only stdio servers (`command`, `args`, `env`) convert to Codex and OpenCode. A url/SSE server
   is skipped there; Claude still receives it unchanged.
-- `wave --dry-run` prints the real argv and, for OpenCode, the extra spawn env, so the applied
-  isolation is visible without starting a model.
+- `wave --dry-run` prints the real argv and harness env names, redacts secrets in argv, and
+  replaces every env value with `<redacted>`, so the applied isolation is visible without
+  starting a model or printing credentials.

@@ -123,15 +123,12 @@ describe("harness launchers", () => {
   });
 
   it("passes pruned stdio MCP servers to Codex as -c overrides and keeps loopsync", () => {
-    const argv = buildCodexArgv({
-      prompt: "do it",
-      cwd: dir,
-      extraMcpServers: {
-        repo: { command: "repo-mcp", args: ["--flag"], env: { TOKEN: "x" } },
-        loopsync: { command: "impostor" },
-        remote: { type: "http", url: "https://example.test/mcp" },
-      },
-    });
+    const extraMcpServers = {
+      repo: { command: "repo-mcp", args: ["--flag"], env: { TOKEN: "x" } },
+      loopsync: { command: "impostor" },
+      remote: { type: "http", url: "https://example.test/mcp" },
+    };
+    const argv = buildCodexArgv({ prompt: "do it", cwd: dir, extraMcpServers });
     expect(argv).toEqual([
       "exec",
       "--ignore-user-config",
@@ -144,12 +141,46 @@ describe("harness launchers", () => {
       "-c",
       'mcp_servers.repo.args=["--flag"]',
       "-c",
-      'mcp_servers.repo.env={ TOKEN = "x" }',
+      'mcp_servers.repo.env_vars=["TOKEN"]',
       ...loopsyncCodexConfig(),
       "do it",
     ]);
     expect(argv.join("\n")).not.toContain("impostor");
     expect(argv.join("\n")).not.toContain("https://example.test/mcp");
+    expect(argv.join("\n")).not.toContain('TOKEN="x"');
+    expect(argv.join("\n")).not.toContain("TOKEN =");
+
+    const command = getHarness("codex").buildArgv({
+      cwd: dir,
+      prompt: "do it",
+      mode: "work",
+      timeoutSec: 60,
+      mcpConfigDir: join(dir, "mcp"),
+      logPath: join(dir, "log"),
+      extraMcpServers,
+    });
+    expect(command.env).toEqual({ TOKEN: "x" });
+  });
+
+  it("keeps Codex env inline only when two servers need different values for one key", () => {
+    const command = getHarness("codex").buildArgv({
+      cwd: dir,
+      prompt: "do it",
+      mode: "work",
+      timeoutSec: 60,
+      mcpConfigDir: join(dir, "mcp"),
+      logPath: join(dir, "log"),
+      extraMcpServers: {
+        first: { command: "first-mcp", env: { TOKEN: "one", SHARED: "same" } },
+        second: { command: "second-mcp", env: { TOKEN: "two" } },
+        third: { command: "third-mcp", env: { SHARED: "same" } },
+      },
+    });
+    expect(command.env).toEqual({ TOKEN: "one", SHARED: "same" });
+    expect(command.args).toContain('mcp_servers.first.env_vars=["TOKEN", "SHARED"]');
+    expect(command.args).toContain('mcp_servers.second.env={ TOKEN = "two" }');
+    expect(command.args).toContain('mcp_servers.third.env_vars=["SHARED"]');
+    expect(command.args).not.toContain('mcp_servers.second.env_vars=["TOKEN"]');
   });
 
   it("builds headless Pi argv with JSON output and a read-only plan mode", () => {
