@@ -373,6 +373,25 @@ describe("init action", () => {
       expect(await git(dir, ["status", "--porcelain"])).toBe("");
     });
 
+    it("writes an ignored .mcp.json locally but does not commit it", async () => {
+      await seedRepo();
+      await writeFixture(dir, ".gitignore", ".mcp.json\n");
+      await git(dir, ["add", ".gitignore"]);
+      await gitCommit(dir, "ignore .mcp.json");
+
+      const result = await initAction.handler({ commit: true }, { repoRoot: dir });
+
+      expect(result.commit?.committed).toBe(true);
+      expect(await committedPaths()).not.toContain(".mcp.json");
+      expect(result.commit?.paths).not.toContain(".mcp.json");
+      const mcp = JSON.parse(await readFile(join(dir, ".mcp.json"), "utf8"));
+      expect(mcp.mcpServers.loopsync.command).toBe("loopsync-mcp");
+      expect(result.warnings).toContain(
+        ".mcp.json is ignored by .gitignore; init updated it locally but did not commit it."
+      );
+      expect(await git(dir, ["status", "--porcelain"])).toBe("");
+    });
+
     it("--ready passes the protected-path guard for files init wrote", async () => {
       await seedRepo();
       await addOrigin();

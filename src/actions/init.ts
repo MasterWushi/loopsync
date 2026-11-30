@@ -324,7 +324,8 @@ async function ignoredPaths(repoRoot: string, paths: string[]): Promise<string[]
  * Commit exactly the paths init wrote. Never `git add -A`; `--only` keeps any
  * unrelated pre-staged changes out of the commit (they stay staged). The paths are
  * explicit init output, so `git add -f` tracks them even under a broad ignore rule
- * like `.claude/`; each forced path is reported as a warning.
+ * like `.claude/`; each forced path is reported as a warning. An ignored `.mcp.json`
+ * is the exception: it stays local and uncommitted.
  */
 async function commitInitFiles(
   repoRoot: string,
@@ -335,8 +336,19 @@ async function commitInitFiles(
     return { committed: false, sha: null, paths: [] };
   }
   const ignored = await ignoredPaths(repoRoot, paths);
-  for (const path of ignored) {
+  // An ignored .mcp.json is a deliberate local file (often machine paths or secrets):
+  // write it, but never commit it. Skill files are forced in so workers can load them.
+  if (ignored.includes(MCP_CONFIG_PATH)) {
+    warnings.push(
+      `${MCP_CONFIG_PATH} is ignored by .gitignore; init updated it locally but did not commit it.`
+    );
+    paths = paths.filter((path) => path !== MCP_CONFIG_PATH);
+  }
+  for (const path of ignored.filter((path) => path !== MCP_CONFIG_PATH)) {
     warnings.push(`${path} is ignored by .gitignore; init committed it with \`git add -f\`.`);
+  }
+  if (paths.length === 0) {
+    return { committed: false, sha: null, paths: [] };
   }
   await gitOutput(repoRoot, ["add", "-f", "--", ...paths]);
   try {

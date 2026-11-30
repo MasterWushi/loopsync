@@ -71,7 +71,8 @@ detected ecosystem and checks, and the verify result.
   `git commit --only -- <paths>`, so unrelated dirty or pre-staged files and an existing
   `CLAUDE.md` stay untouched. It stages these paths with `git add -f`, so a broad ignore
   rule such as `.claude/` does not block the commit; each ignored path is reported as a
-  warning. When nothing changed, it skips the commit and reports `committed: false`.
+  warning. An ignored `.mcp.json` is the exception: init updates it locally but does not
+  commit it. When nothing changed, it skips the commit and reports `committed: false`.
 - `--verify` runs `probe` and `verify` against the repo root and adds both results to the
   output. The command exits non-zero when `verify` fails; the init and commit results are still
   reported.
