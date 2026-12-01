@@ -30,6 +30,8 @@ import {
 } from "../guards/circuit-breaker.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
 import { effectiveWorkerCount, type FreeMemReader } from "../scheduler/ram.js";
+import { applyHarnessCapabilities, resolveBuilderRole } from "../config/builder-role.js";
+import { parseRoleArgs } from "../config/role-args.js";
 import { workerVerifyRule } from "../harnesses/mcp.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
 import type { HarnessCommand, HarnessResult } from "../harnesses/types.js";
@@ -65,7 +67,9 @@ import { copyTranscripts } from "../telemetry/transcripts.js";
 export const waveInputSchema = z
   .object({
     runId: z.string().min(1).optional(),
-    harness: z.enum(harnessNames).default("claude"),
+    harness: z.enum(harnessNames).optional(),
+    /** Repeatable `--role` values: `<role>=<harness>:<model>[@<provider>]...`. */
+    roles: z.array(z.string().min(1)).optional(),
     maxWorkers: z.coerce.number().int().positive().default(4),
     dryRun: z.boolean().default(false),
     /** Extra Markdown appended to the dynamic worker prompt suffix (for example a LOOPS.md body). */
@@ -76,6 +80,36 @@ export const waveInputSchema = z
 export type WaveInput = z.infer<typeof waveInputSchema>;
 
 export type WaveTaskStatus = "completed" | "failed" | "blocked" | "skipped";
+
+/** Who ran an attempt. Recorded on every attempt event. */
+interface AttemptIdentity {
+  harness: HarnessName;
+  model: string;
+  provider?: string;
+}
+
+/** Role fields shared by `attempt.start`, `attempt.end`, and `attempt.metrics`. */
+function attemptRoleFields(identity: AttemptIdentity): Record<string, string> {
+  return {
+    role: "builder",
+    harness: identity.harness,
+    model: identity.model,
+    ...(identity.provider === undefined ? {} : { provider: identity.provider }),
+  };
+}
+
+/** Use the same identity on every event when the launch options already carry the model. */
+function attemptIdentity(options: {
+  harness: HarnessName;
+  model: string;
+  provider?: string;
+}): AttemptIdentity {
+  return {
+    harness: options.harness,
+    model: options.model,
+    ...(options.provider === undefined ? {} : { provider: options.provider }),
+  };
+}
 
 export interface WaveTaskOutcome {
   taskId: string;
@@ -185,6 +219,7 @@ async function recordClaudeAttempt(
   ctx: TelemetryContext,
   taskId: string,
   result: HarnessResult,
+  identity: AttemptIdentity,
   workerEnv?: Record<string, string>
 ): Promise<void> {
   if (ctx.enabled === false) {
@@ -208,7 +243,10 @@ async function recordClaudeAttempt(
       ctx,
       "attempts",
       "attempt.metrics",
-      { ...parseClaudeStream(stdout, { content: telemetry.content }) }
+      {
+        ...parseClaudeStream(stdout, { content: telemetry.content }),
+        ...attemptRoleFields(identity),
+      }
     );
     const { receiver } = telemetry;
     if (receiver) {
@@ -749,6 +787,9 @@ async function launchWorker(
   options: {
     repoRoot: string;
     harness: HarnessName;
+    /** Resolved builder model; provider is role metadata only. */
+    model: string;
+    provider?: string;
     baseSha: string;
     timeoutSec: number;
     config: LoopsyncConfig;
@@ -763,19 +804,24 @@ async function launchWorker(
 ): Promise<WorkerOutcome> {
   const startedAt = Date.now();
   await emitEvent(options.telemetry, "attempt.start", {
-    harness: options.harness,
-    model: options.config.harness.model ?? null,
+    ...attemptRoleFields(attemptIdentity(options)),
     timeoutSec: options.timeoutSec,
   });
   const outcome = await runWorkerAttempt(entry, options);
-  await emitWorkerTelemetry(options.telemetry, outcome, Date.now() - startedAt);
+  await emitWorkerTelemetry(
+    options.telemetry,
+    outcome,
+    Date.now() - startedAt,
+    attemptIdentity(options)
+  );
   return outcome;
 }
 
 async function emitWorkerTelemetry(
   telemetry: TelemetryContext,
   attempt: WorkerOutcome & { result?: HarnessResult },
-  elapsedMs: number
+  elapsedMs: number,
+  identity: AttemptIdentity
 ): Promise<void> {
   const { result } = attempt;
   if (result?.redactions) {
@@ -785,6 +831,7 @@ async function emitWorkerTelemetry(
     await emitEvent(telemetry, "guard.trip", { guard: trip.guard, paths: trip.paths });
   }
   await emitEvent(telemetry, "attempt.end", {
+    ...attemptRoleFields(identity),
     exitCode: result?.exitCode ?? null,
     timedOut: result?.timedOut ?? false,
     durationMs: result?.durationMs ?? elapsedMs,
@@ -821,7 +868,7 @@ async function runWorkerAttempt(
       inheritUserSettings: options.config.harness.inheritUserSettings,
       extraAllowedTools: pruned.tools,
       extraMcpServers: pruned.servers,
-      ...(options.config.harness.model ? { model: options.config.harness.model } : {}),
+      model: options.model,
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
@@ -841,6 +888,7 @@ async function runWorkerAttempt(
       options.telemetry,
       entry.task.id,
       result,
+      attemptIdentity(options),
       telemetryLaunch.telemetryEnv
     );
   }
@@ -1195,20 +1243,38 @@ export async function executeWave(
     staggerMs: deps.staggerMs ?? config.wave.fanoutStaggerMs,
     delay: deps.delay,
   };
-  const model = config.harness.model;
+  const builder = await resolveBuilderRole({
+    ...(config.roles === undefined ? {} : { repoRoles: config.roles }),
+    ...(config.harness.model === undefined ? {} : { harnessModel: config.harness.model }),
+    cli: parseRoleArgs(input.roles ?? []),
+    ...(input.harness === undefined ? {} : { harnessInput: input.harness }),
+    env: process.env,
+  });
+  const capped = applyHarnessCapabilities(
+    builder.role,
+    getHarness(builder.role.harness).capabilities
+  );
+  const builderHarness = capped.role.harness;
+  const model = capped.role.model;
+  const provider = capped.role.provider;
+  const builderIdentity: AttemptIdentity = {
+    harness: builderHarness,
+    model,
+    ...(provider === undefined ? {} : { provider }),
+  };
   const runTelemetry = createTelemetryContext({
     repoRoot,
     runId,
     config: config.telemetry,
     gitSha: preWaveSha,
   });
-  const claudeTelemetryOn = input.harness === "claude" && config.telemetry?.enabled !== false;
+  const claudeTelemetryOn = builderHarness === "claude" && config.telemetry?.enabled !== false;
   const telemetryContent = config.telemetry?.content === true;
 
-  const effectiveWorkers = effectiveWorkerCount(input.harness, input.maxWorkers, deps.freeMem);
+  const effectiveWorkers = effectiveWorkerCount(builderHarness, input.maxWorkers, deps.freeMem);
   const baseResult = {
     runId,
-    harness: input.harness,
+    harness: builderHarness,
     dryRun: input.dryRun,
     effectiveWorkers,
     candidate: { worktreePath: candidatePath, branch: candidateBranch, baseSha: preWaveSha },
@@ -1335,7 +1401,7 @@ export async function executeWave(
   }
 
   if (input.dryRun) {
-    const harness = getHarness(input.harness);
+    const harness = getHarness(builderHarness);
     const plan: WavePlanEntry[] = [];
     for (const entry of workerEntries) {
       assertSafeTaskId(entry.task.id);
@@ -1347,7 +1413,7 @@ export async function executeWave(
         task: entry.task,
         budget: tasksJson.budget,
         maxRetries: config.circuitBreakers.maxWaveRetries,
-        harness: input.harness,
+        harness: builderHarness,
         ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
       });
       const pruned = await pruneTools({
@@ -1400,11 +1466,16 @@ export async function executeWave(
       currentWave: tasksJson.currentWave,
       passed: true,
       action: "planned",
-      warnings: [],
+      warnings: [...capped.warnings],
     };
   }
 
   const warnings: string[] = [];
+  for (const warning of capped.warnings) {
+    if (!warnings.includes(warning)) {
+      warnings.push(warning);
+    }
+  }
   const outcomeById = new Map<string, WorkerOutcome>();
   // In-place: the candidate HEAD after loopsync's own last change. A rollback resets to
   // preWaveSha only while HEAD is still here, so it removes only this wave's commits.
@@ -1446,7 +1517,7 @@ export async function executeWave(
   });
   const waveStartedAt = Date.now();
   await emitEvent(waveTelemetry, "wave.start", {
-    harness: input.harness,
+    harness: builderHarness,
     model: model ?? null,
     taskIds: runnable.map((task) => task.id),
     taskCount: runnable.length,
@@ -1527,7 +1598,7 @@ export async function executeWave(
             task: entry.task,
             budget: tasksJson.budget,
             maxRetries: config.circuitBreakers.maxWaveRetries,
-            harness: input.harness,
+            harness: builderHarness,
             ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
             ...(reuseNote ? { reuseNote } : {}),
           });
@@ -1566,7 +1637,7 @@ export async function executeWave(
           task: entry.task,
           budget: tasksJson.budget,
           maxRetries: config.circuitBreakers.maxWaveRetries,
-          harness: input.harness,
+          harness: builderHarness,
           ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
           ...(reuseNote ? { reuseNote } : {}),
         });
@@ -1583,18 +1654,19 @@ export async function executeWave(
         };
         outcomeById.set(entry.task.id, failed);
         await emitEvent(taskTelemetry(entry.task), "attempt.start", {
-          harness: input.harness,
-          model: model ?? null,
+          ...attemptRoleFields(builderIdentity),
           timeoutSec,
         });
-        await emitWorkerTelemetry(taskTelemetry(entry.task), failed, 0);
+        await emitWorkerTelemetry(taskTelemetry(entry.task), failed, 0, builderIdentity);
       }
     }
 
     const launched = await runWorkers(launchEntries, effectiveDeps, effectiveWorkers, (entry) =>
       launchWorker(entry, {
         repoRoot,
-        harness: input.harness,
+        harness: builderHarness,
+        model,
+        ...(provider === undefined ? {} : { provider }),
         baseSha: preWaveSha,
         timeoutSec,
         config,
@@ -1795,7 +1867,7 @@ export async function executeWave(
     }
     await closeReceiver();
     await emitEvent(waveTelemetry, "wave.end", {
-      harness: input.harness,
+      harness: builderHarness,
       model: model ?? null,
       taskIds: runnable.map((task) => task.id),
       status: "error",
@@ -1855,7 +1927,7 @@ export async function executeWave(
     verifySummary ? childTelemetryContext(waveTelemetry, { gitSha: verifySummary.sha }) : waveTelemetry,
     "wave.end",
     {
-      harness: input.harness,
+      harness: builderHarness,
       model: model ?? null,
       taskIds: runnable.map((task) => task.id),
       status: action,

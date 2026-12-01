@@ -42,7 +42,7 @@ async function setupRun(
     repo,
     "loopsync.json",
     JSON.stringify({
-      harness: { model: "claude-test-model" },
+      harness: { model: "test-model" },
       verification: {
         tier1: [
           { id: "ok", cmd: `echo token ${SECRET}`, timeoutSec: 10, required: true },
@@ -157,7 +157,7 @@ describe("wave and verify telemetry", () => {
     // The worker passed the configured model to Claude.
     const argv = await readFile(`${join(fixture.repo, ".loopsync", "worktrees", `${RUN_ID}--T1`)}.argv`, "utf8");
     const args = argv.split("\n");
-    expect(args[args.indexOf("--model") + 1]).toBe("claude-test-model");
+    expect(args[args.indexOf("--model") + 1]).toBe("test-model");
 
     let events = await readEvents(fixture.repo);
     for (const event of events) {
@@ -171,7 +171,7 @@ describe("wave and verify telemetry", () => {
     expect(waveStart).toMatchObject({
       gitSha: fixture.preWaveSha,
       harness: "claude",
-      model: "claude-test-model",
+      model: "test-model",
       taskIds: ["T1", "T2"],
       taskCount: 2,
       attempts: { T1: 1, T2: 1 },

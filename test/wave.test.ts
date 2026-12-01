@@ -474,7 +474,7 @@ describe("wave action", () => {
     const headBefore = (await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim();
     const worktreesBefore = await readdir(join(fixture.repo, ".loopsync", "worktrees"));
 
-    const input = waveInputSchema.parse({ runId: RUN_ID, dryRun: true });
+    const input = waveInputSchema.parse({ runId: RUN_ID, harness: "claude", dryRun: true });
     const result = await waveAction.handler(input, { repoRoot: fixture.repo });
 
     expect(result.action).toBe("planned");
