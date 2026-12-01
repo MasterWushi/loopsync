@@ -138,7 +138,7 @@ describe("actions", () => {
     expect(result.guard?.violations.join(" ")).toMatch(/Protected path modified: secret.txt/);
   });
 
-  it("reruns a flaky check, records attempts and flaky, and warns near the diff limit", async () => {
+  it("reruns a flaky check and records attempts and flaky", async () => {
     const marker = join(dir, ".flaky-marker");
     const script = [
       "const fs = require('node:fs');",
@@ -151,7 +151,6 @@ describe("actions", () => {
       dir,
       "loopsync.json",
       JSON.stringify({
-        guards: { maxDiffLines: 10 },
         verification: {
           tier1: [
             { id: "flaky", cmd: `"${process.execPath}" flaky.cjs`, timeoutSec: 30, required: true },
@@ -170,7 +169,6 @@ describe("actions", () => {
     const result = await verifyAction.handler({ baseSha, skipDrift: true }, { repoRoot: dir });
     expect(result.passed).toBe(true);
     expect(result.tier1[0]).toMatchObject({ passed: true, flaky: true });
-    expect(result.warnings).toEqual([expect.stringMatching(/8 of max 10 lines/)]);
 
     await flushTelemetry();
     const events = (await readFile(telemetryStreamPath(dir, "adhoc", "events"), "utf8"))

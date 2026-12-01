@@ -28,6 +28,7 @@ import {
   redactSecrets,
   redactSecretsCounted,
 } from "../guards/circuit-breaker.js";
+import { deriveWorkerCommandTools } from "../harnesses/claude.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
 import { effectiveWorkerCount, type FreeMemReader } from "../scheduler/ram.js";
 import { applyHarnessCapabilities, resolveBuilderRole } from "../config/builder-role.js";
@@ -300,6 +301,8 @@ interface WorkerOutcome {
   warnings?: string[];
   /** Post-exit worker guards that tripped. */
   guardTrips?: GuardTrip[];
+  /** The failed attempt's dirty tree was committed so the next attempt can reuse it. */
+  savedForRetry?: boolean;
 }
 
 interface FailureRecord {
@@ -349,6 +352,23 @@ function splitLines(output: string): string[] {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+/**
+ * Paths from `git status --porcelain`. The first three columns are the status and a space,
+ * so do not trim before `slice(3)`. For `R  old -> new`, keep the destination.
+ */
+function porcelainPaths(output: string): string[] {
+  const paths: string[] = [];
+  for (const line of output.split("\n")) {
+    if (!line.trim()) {
+      continue;
+    }
+    const entry = line.slice(3);
+    const arrow = entry.lastIndexOf(" -> ");
+    paths.push(arrow >= 0 ? entry.slice(arrow + 4) : entry);
+  }
+  return paths;
 }
 
 function firstLines(text: string, count: number): string {
@@ -413,6 +433,10 @@ function workerRules(harness: HarnessName): string {
     "# loopsync worker rules",
     "- You run inside an isolated git worktree. Work only in the current directory.",
     "- Change only the task's owned paths (if listed). Never edit protected paths.",
+    "- Read the task's `context` ranges first. Do not read whole files to find them.",
+    "- Use Grep/Glob or `rg` with targeted line ranges, not whole-file reads.",
+    "- Make the first edit early and iterate; do not spend the attempt only exploring.",
+    "- Run the project's check commands directly for fast feedback before calling `verify`.",
     "- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.",
     "- Never push, never switch branches, never reset, rebase, or amend.",
     workerVerifyRule(harness),
@@ -461,6 +485,12 @@ async function buildWorkerPrompt(options: {
       ...(options.task.description?.trim()
         ? [`Description:\n${options.task.description.trim()}`]
         : []),
+      ...(options.task.context?.length
+        ? [
+            "Start here (read these ranges first, not whole files):",
+            ...options.task.context.map((pointer) => `- ${pointer}`),
+          ]
+        : []),
       `Depends on: ${options.task.dependsOn.join(", ") || "none"}`,
       `Owned paths: ${options.task.ownedPaths.join(", ") || "unrestricted"}`,
     ].join("\n")
@@ -469,8 +499,7 @@ async function buildWorkerPrompt(options: {
   const dynamic: string[] = [
     "## Attempt",
     `Attempt ${options.task.attempts + 1} of at most ${options.maxRetries} for this wave.`,
-    `Budget: ${options.budget.maxTurnsPerTask} turns, ` +
-      `${options.budget.maxTaskWallClockSec}s wall clock per task, ` +
+    `Budget: ${options.budget.maxTaskWallClockSec}s wall clock per task, ` +
       `$${options.budget.maxRunUsd} run budget.`,
   ];
   if (options.reuseNote?.trim()) {
@@ -607,8 +636,8 @@ async function reuseSavedCommits(
     return {
       reused: true,
       note:
-        `An earlier attempt of this task passed the worker checks, but its work was discarded ` +
-        `when the candidate was reset. loopsync cherry-picked its ${commits.length} commit(s) ` +
+        `An earlier attempt of this task did not complete, so loopsync saved its work before ` +
+        `resetting the candidate. loopsync cherry-picked its ${commits.length} commit(s) ` +
         `from ${savedRef} into this worktree as uncommitted changes before you started. Review ` +
         "that work, fix what the last failure needs, and do not redo it from scratch.",
     };
@@ -631,9 +660,10 @@ async function reuseSavedCommits(
 }
 
 /**
- * Set or clear each launched task's `savedRef`. A task keeps a ref only when its worker
- * passed inspection (and integration) but the candidate was reset. Work from a worker that
- * a guard rejected (for example protected paths) is saved but never reused automatically.
+ * Set or clear each launched task's `savedRef`. A task keeps a ref when its worker passed
+ * inspection (and integration) but the candidate was reset, or when a failed attempt left
+ * dirty work that loopsync committed for reuse. Work rejected by another guard (for example
+ * protected paths) is saved but never reused automatically.
  */
 function applySavedRefs(
   tasks: TasksJson,
@@ -653,7 +683,12 @@ function applySavedRefs(
       }
       const next: Task = { ...task };
       delete next.savedRef;
-      if (candidateReset && outcome.ok && entry.savedRef && task.status !== "completed") {
+      if (
+        candidateReset &&
+        entry.savedRef &&
+        task.status !== "completed" &&
+        (outcome.ok || outcome.savedForRetry)
+      ) {
         next.savedRef = entry.savedRef;
       }
       return next;
@@ -664,9 +699,15 @@ function applySavedRefs(
 /** Stage and commit everything the worker left in its worktree (never pushes). */
 async function commitWorkerChanges(
   entry: WorkerEntry,
-  context: { runId: string; attempt: number }
+  context: { runId: string; attempt: number },
+  options: { failedAttempt?: boolean } = {}
 ): Promise<void> {
-  const message = buildWorkerCommitMessage({ task: entry.task, ...context });
+  const message = options.failedAttempt
+    ? {
+        subject: `wip: failed attempt for ${entry.task.id}`,
+        body: "Uncommitted worker work kept on a loopsync ref for the next attempt.",
+      }
+    : buildWorkerCommitMessage({ task: entry.task, ...context });
   const cwd = entry.worktreePath;
   await assertInsideWorktree(cwd, cwd);
   await gitOutput(cwd, ["add", "-A"]);
@@ -704,22 +745,35 @@ async function inspectWorker(
 
   let commits: string[] = [];
   let changed: string[] = [];
+  let savedForRetry = false;
   try {
     await assertInsideWorktree(entry.worktreePath, entry.worktreePath);
 
     // Code is law: loopsync commits the worker's changes itself, so a worker never needs
     // git write permission. The ownedPaths and protected-path guards below check the result.
-    const dirty = (await gitOutput(entry.worktreePath, ["status", "--porcelain"])).trim();
+    const statusOutput = await gitOutput(entry.worktreePath, ["status", "--porcelain"]);
+    const dirty = statusOutput.trim();
     if (dirty && problems.length === 0) {
       await commitWorkerChanges(entry, {
         runId: options.telemetry.runId,
         attempt: options.telemetry.attempt ?? entry.task.attempts + 1,
       });
     } else if (dirty) {
+      // The attempt failed, but keep its work: commit it so saveWorkerRef captures it and
+      // the next attempt can continue. The guard trip and problems still mark it failed.
+      await commitWorkerChanges(
+        entry,
+        {
+          runId: options.telemetry.runId,
+          attempt: options.telemetry.attempt ?? entry.task.attempts + 1,
+        },
+        { failedAttempt: true }
+      );
+      savedForRetry = true;
       problems.push(`Worker left uncommitted changes: ${firstLines(dirty, 5)}`);
       guardTrips.push({
         guard: "dirty",
-        paths: splitLines(dirty).map((line) => line.slice(3)),
+        paths: porcelainPaths(statusOutput),
       });
     }
 
@@ -770,12 +824,18 @@ async function inspectWorker(
     return { task: entry.task, ok: true, commits, changedPaths: changed };
   }
   const reason = problems.join("; ");
+  // Never auto-reuse work that another guard rejected, only a plain failed dirty attempt.
+  const guarded = guardTrips.some(
+    (trip) =>
+      trip.guard === "owned_path" || trip.guard === "protected_path" || trip.guard === "pushed"
+  );
   return {
     task: entry.task,
     ok: false,
     commits: [],
     changedPaths: changed,
     guardTrips,
+    ...(savedForRetry && !guarded ? { savedForRetry } : {}),
     reason,
     failureHash: hashText(`${reason}\n${tail(result.excerpt, 1000)}`, entry.worktreePath),
     excerpt: tail(result.excerpt, 1000),
@@ -860,13 +920,15 @@ async function runWorkerAttempt(
       cwd: entry.worktreePath,
       prompt: entry.prompt,
       mode: "work",
-      maxTurns: options.budget.maxTurnsPerTask,
       maxBudgetUsd: options.budget.maxRunUsd,
       timeoutSec: options.timeoutSec,
       mcpConfigDir: options.mcpConfigDir,
       logPath: entry.logPath,
       inheritUserSettings: options.config.harness.inheritUserSettings,
-      extraAllowedTools: pruned.tools,
+      extraAllowedTools: [
+        ...pruned.tools,
+        ...deriveWorkerCommandTools(options.config.verification.tier1),
+      ],
       extraMcpServers: pruned.servers,
       model: options.model,
       ...(options.provider ? { provider: options.provider } : {}),
@@ -1428,13 +1490,15 @@ export async function executeWave(
           cwd: entry.worktreePath,
           prompt,
           mode: "work",
-          maxTurns: tasksJson.budget.maxTurnsPerTask,
           maxBudgetUsd: tasksJson.budget.maxRunUsd,
           timeoutSec,
           mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
           logPath: entry.logPath,
           inheritUserSettings: config.harness.inheritUserSettings,
-          extraAllowedTools: pruned.tools,
+          extraAllowedTools: [
+            ...pruned.tools,
+            ...deriveWorkerCommandTools(config.verification.tier1),
+          ],
           extraMcpServers: pruned.servers,
           ...(model ? { model } : {}),
           // The plan shows the settings path; the token exists only in a live wave's env.
@@ -1760,12 +1824,6 @@ export async function executeWave(
         sha: verifyResult.sha,
         receiptPath: verifyResult.receiptPath,
       };
-      // Surface candidate verify warnings (for example the run diff near guards.maxDiffLines).
-      for (const warning of verifyResult.warnings ?? []) {
-        if (!warnings.includes(warning)) {
-          warnings.push(warning);
-        }
-      }
 
       if (verifyResult.passed) {
         const commitById = new Map(

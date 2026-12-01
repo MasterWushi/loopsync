@@ -40,7 +40,6 @@ function makeTasks(tasks: Task[]): TasksJson {
     baseBranch: "main",
     currentWave: 0,
     budget: {
-      maxTurnsPerTask: 25,
       maxTaskWallClockSec: 900,
       maxRunWallClockSec: 3600,
       maxRunUsd: 15,
@@ -247,7 +246,6 @@ describe("task action", () => {
         op: "budget",
         runId: "run-1",
         maxRunUsd: 3,
-        maxTurnsPerTask: 7,
         maxTaskWallClockSec: 120,
         maxRunWallClockSec: 600,
       },
@@ -256,7 +254,6 @@ describe("task action", () => {
     if (result.op !== "budget") throw new Error("expected budget result");
     expect(result.budget).toEqual({
       maxRunUsd: 3,
-      maxTurnsPerTask: 7,
       maxTaskWallClockSec: 120,
       maxRunWallClockSec: 600,
     });
@@ -264,7 +261,7 @@ describe("task action", () => {
     const stored = await readTasks(dir, "run-1");
     expect(stored.budget.maxRunUsd).toBe(3);
     const markdown = await readFile(executionPath(dir, "run-1"), "utf8");
-    expect(markdown).toContain("7 turns/task");
+    expect(markdown).toContain("120s/task");
     expect(markdown).toContain("$3/run");
 
     await expect(
@@ -346,7 +343,7 @@ describe("task action", () => {
     expect((await readTasks(dir, "run-1")).tasks[0]?.dependsOn).toEqual(["T2", "T3"]);
   });
 
-  it("accepts description and subject on add and set", async () => {
+  it("accepts description, context, and subject on add and set", async () => {
     await seed(dir, []);
     const added = await taskAction.handler(
       {
@@ -354,20 +351,29 @@ describe("task action", () => {
         runId: "run-1",
         title: "Short title",
         description: "Longer worker instructions.",
+        context: ["src/a.ts:1-20 main — entry point"],
         subject: "feat: add thing",
       },
       { repoRoot: dir }
     );
     if (added.op !== "add") throw new Error("expected add result");
     expect(added.task.description).toBe("Longer worker instructions.");
+    expect(added.task.context).toEqual(["src/a.ts:1-20 main — entry point"]);
     expect(added.task.subject).toBe("feat: add thing");
 
     const set = await taskAction.handler(
-      { op: "set", runId: "run-1", id: "T1", description: "New details." },
+      {
+        op: "set",
+        runId: "run-1",
+        id: "T1",
+        description: "New details.",
+        context: ["src/b.ts:5-15 helper — call site"],
+      },
       { repoRoot: dir }
     );
     if (set.op !== "set") throw new Error("expected set result");
     expect(set.task.description).toBe("New details.");
+    expect(set.task.context).toEqual(["src/b.ts:5-15 helper — call site"]);
     expect(set.task.subject).toBe("feat: add thing");
     const stored = (await readTasks(dir, "run-1")).tasks[0];
     expect(stored?.description).toBe("New details.");

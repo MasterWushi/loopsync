@@ -240,9 +240,9 @@ so Pi workers run `loopsync verify` in the shell instead. Set it to `true` to le
 them. See [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md) section 10 for the per-harness flags and
 remaining gaps.
 
-`circuitBreakers.maxTurnsPerTask` and `maxRunUsd` reach only the Claude harness: Codex, Pi, and
-OpenCode have no turn or USD flags. The wall-clock limits (`maxTaskWallClockSec` and
-`maxRunWallClockSec`) apply to every harness.
+`circuitBreakers.maxRunUsd` reaches only the Claude harness: Codex, Pi, and OpenCode have no
+USD flag. The wall-clock limits (`maxTaskWallClockSec` and `maxRunWallClockSec`) apply to every
+harness. There is no turn cap.
 
 ## V2 verification
 

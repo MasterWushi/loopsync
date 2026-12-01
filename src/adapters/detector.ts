@@ -212,10 +212,6 @@ export const loopsyncConfigSchema = z.object({
     .object({
       protectedPaths: z.array(z.string()).default([...DEFAULT_PROTECTED_PATHS]),
       lockfiles: z.array(z.string()).default([...DEFAULT_LOCKFILES]),
-      maxDiffFiles: z.number().int().positive().default(40),
-      maxDiffLines: z.number().int().positive().default(2500),
-      /** verify warns when the run diff reaches this share of maxDiffLines or maxDiffFiles. */
-      diffWarnRatio: z.number().gt(0).max(1).default(0.8),
     })
     .default({}),
   verification: z
@@ -253,7 +249,6 @@ export const loopsyncConfigSchema = z.object({
     .object({
       maxWaveRetries: z.number().int().positive().default(3),
       identicalFailureAbortCount: z.number().int().positive().default(3),
-      maxTurnsPerTask: z.number().int().positive().default(25),
       maxTaskWallClockSec: z.number().int().positive().default(900),
       maxRunWallClockSec: z.number().int().positive().default(3600),
       maxRunUsd: z.number().nonnegative().default(15),

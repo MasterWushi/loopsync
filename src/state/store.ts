@@ -19,6 +19,11 @@ export const taskSchema = z.object({
   title: z.string().min(1),
   /** Optional longer worker instructions; keeps `title` short. Shown in the worker prompt. */
   description: z.string().optional(),
+  /**
+   * Optional `path:start-end symbol — why` pointers. The worker prompt asks the worker to
+   * read these ranges first, so it does not explore the whole repo.
+   */
+  context: z.array(z.string().min(1)).optional(),
   /** Optional short Conventional Commit subject for the worker commit. */
   subject: z.string().optional(),
   dependsOn: z.array(z.string()).default([]),
@@ -35,7 +40,6 @@ export const taskSchema = z.object({
 });
 
 export const runBudgetSchema = z.object({
-  maxTurnsPerTask: z.number().int().positive().default(25),
   maxTaskWallClockSec: z.number().int().positive().default(900),
   maxRunWallClockSec: z.number().int().positive().default(3600),
   maxRunUsd: z.number().nonnegative().default(15),
@@ -426,8 +430,7 @@ export function renderExecutionMd(tasks: TasksJson): string {
     `- Base branch: \`${parsed.baseBranch}\``,
     `- Current wave: ${parsed.currentWave}`,
     `- Progress: ${completed}/${parsed.tasks.length} tasks completed`,
-    `- Budget: ${parsed.budget.maxTurnsPerTask} turns/task, ` +
-      `${parsed.budget.maxTaskWallClockSec}s/task, ` +
+    `- Budget: ${parsed.budget.maxTaskWallClockSec}s/task, ` +
       `${parsed.budget.maxRunWallClockSec}s/run, $${parsed.budget.maxRunUsd}/run`,
     "",
     "This file is a projection of `tasks.json`. Edit `tasks.json`; re-render this file.",
@@ -443,14 +446,15 @@ export function renderExecutionMd(tasks: TasksJson): string {
   for (const wave of waves) {
     lines.push(`## Wave ${wave}`, "");
     lines.push(
-      "| Task | Title | Status | Depends on | Owned paths | Attempts | Commit |",
-      "| :--- | :--- | :--- | :--- | :--- | ---: | :--- |"
+      "| Task | Title | Status | Depends on | Owned paths | Context | Attempts | Commit |",
+      "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- |"
     );
     for (const task of parsed.tasks.filter((entry) => entry.wave === wave)) {
       lines.push(
         `| ${markdownCell(task.id)} | ${markdownCell(task.title)} | ${markdownCell(task.status)} | ` +
           `${markdownCell(task.dependsOn.join(", ") || "—")} | ` +
-          `${markdownCell(task.ownedPaths.join(", ") || "—")} | ${task.attempts} | ` +
+          `${markdownCell(task.ownedPaths.join(", ") || "—")} | ` +
+          `${markdownCell(task.context?.join("<br>") || "—")} | ${task.attempts} | ` +
           `${markdownCell(task.commitSha ?? "—")} |`
       );
     }

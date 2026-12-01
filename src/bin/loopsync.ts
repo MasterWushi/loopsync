@@ -220,10 +220,10 @@ const SUBCOMMAND_USAGE: Record<string, string[]> = {
     "loopsync task — List, add, edit, retry, or budget a run's tasks.json.",
     "",
     "Usage: loopsync task list --run-id <id>",
-    "       loopsync task add --run-id <id> --title <t> [--wave N] [--depends-on T1,T2] [--owned-paths a,b]",
-    "       loopsync task set --run-id <id> --id T1 [--title <t>] [--wave N] [--depends-on T1,T2] [--owned-paths a,b]",
+    "       loopsync task add --run-id <id> --title <t> [--context a,b] [--wave N] [--depends-on T1,T2] [--owned-paths a,b]",
+    "       loopsync task set --run-id <id> --id T1 [--title <t>] [--context a,b] [--wave N] [--depends-on T1,T2] [--owned-paths a,b]",
     "       loopsync task retry --run-id <id> --id T1",
-    "       loopsync task budget --run-id <id> [--max-run-usd N] [--max-turns-per-task N] [--max-task-wall-clock-sec N] [--max-run-wall-clock-sec N]",
+    "       loopsync task budget --run-id <id> [--max-run-usd N] [--max-task-wall-clock-sec N] [--max-run-wall-clock-sec N]",
   ],
   profile: [
     "loopsync profile — List role profiles or switch the active one.",

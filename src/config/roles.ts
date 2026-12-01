@@ -39,7 +39,6 @@ export interface RoleConfig {
   allowExtensions?: string[];
   toolProfile: ToolProfile;
   targetDurationSec?: number;
-  maxTurns?: number;
   maxRounds?: number;
   requireCrossVendorFromBuilder?: boolean;
   fallback?: RoleFallback[];
@@ -56,8 +55,11 @@ const fallbackSchema = z
   })
   .strict();
 
-/** One layer's override for one role. Every field is optional; set fields win over lower layers. */
-export const roleOverrideSchema = z
+/**
+ * One layer's override for one role. Every field is optional; set fields win over lower layers.
+ * Unknown fields are rejected. The retired `maxTurns` field is dropped so old config files still load.
+ */
+const roleOverrideObjectSchema = z
   .object({
     harness: z.enum(harnessNames).optional(),
     model: z.string().min(1).optional(),
@@ -69,12 +71,19 @@ export const roleOverrideSchema = z
     allowExtensions: z.array(z.string().min(1)).optional(),
     toolProfile: z.enum(toolProfiles).optional(),
     targetDurationSec: z.number().int().positive().optional(),
-    maxTurns: z.number().int().positive().optional(),
     maxRounds: z.number().int().positive().optional(),
     requireCrossVendorFromBuilder: z.boolean().optional(),
     fallback: z.array(fallbackSchema).optional(),
   })
   .strict();
+
+export const roleOverrideSchema = z.preprocess((value) => {
+  if (value && typeof value === "object" && !Array.isArray(value) && "maxTurns" in value) {
+    const { maxTurns: _retired, ...rest } = value as Record<string, unknown>;
+    return rest;
+  }
+  return value;
+}, roleOverrideObjectSchema);
 
 export type RoleOverride = z.infer<typeof roleOverrideSchema>;
 

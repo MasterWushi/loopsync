@@ -24,8 +24,8 @@ export const taskInputSchema = z
     wave: z.coerce.number().int().nonnegative().optional(),
     dependsOn: z.array(z.string()).optional(),
     ownedPaths: z.array(z.string()).optional(),
+    context: z.array(z.string().min(1)).optional(),
     maxRunUsd: z.coerce.number().nonnegative().optional(),
-    maxTurnsPerTask: z.coerce.number().int().positive().optional(),
     maxTaskWallClockSec: z.coerce.number().int().positive().optional(),
     maxRunWallClockSec: z.coerce.number().int().positive().optional(),
   })
@@ -66,6 +66,7 @@ export type TaskResult = TaskListResult | TaskMutationResult | TaskBudgetResult;
 const SET_FIELDS = [
   "title",
   "description",
+  "context",
   "subject",
   "wave",
   "dependsOn",
@@ -73,7 +74,6 @@ const SET_FIELDS = [
 ] as const;
 const BUDGET_FIELDS = [
   "maxRunUsd",
-  "maxTurnsPerTask",
   "maxTaskWallClockSec",
   "maxRunWallClockSec",
 ] as const;
@@ -208,14 +208,13 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
     const provided = BUDGET_FIELDS.filter((field) => input[field] !== undefined);
     if (provided.length === 0) {
       throw new Error(
-        "task budget requires at least one of --max-run-usd, --max-turns-per-task, " +
+        "task budget requires at least one of --max-run-usd, " +
           "--max-task-wall-clock-sec, --max-run-wall-clock-sec"
       );
     }
     const budget = {
       ...data.budget,
       ...(input.maxRunUsd !== undefined ? { maxRunUsd: input.maxRunUsd } : {}),
-      ...(input.maxTurnsPerTask !== undefined ? { maxTurnsPerTask: input.maxTurnsPerTask } : {}),
       ...(input.maxTaskWallClockSec !== undefined
         ? { maxTaskWallClockSec: input.maxTaskWallClockSec }
         : {}),
@@ -240,6 +239,7 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
       id,
       title: input.title,
       ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.context !== undefined ? { context: input.context } : {}),
       ...(input.subject !== undefined ? { subject: input.subject } : {}),
       wave: input.wave ?? 0,
       dependsOn: input.dependsOn ?? [],
@@ -250,8 +250,8 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
     const id = requireId(input, "set");
     if (SET_FIELDS.every((field) => input[field] === undefined)) {
       throw new Error(
-        "task set requires at least one of --title, --description, --subject, --wave, " +
-          "--depends-on, --owned-paths"
+        "task set requires at least one of --title, --description, --context, --subject, " +
+          "--wave, --depends-on, --owned-paths"
       );
     }
     const { task } = findTask(data, id);
@@ -259,6 +259,7 @@ export async function executeTask(input: TaskInput, ctx: ActionContext): Promise
       ...task,
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.context !== undefined ? { context: input.context } : {}),
       ...(input.subject !== undefined ? { subject: input.subject } : {}),
       ...(input.wave !== undefined ? { wave: input.wave } : {}),
       ...(input.dependsOn !== undefined ? { dependsOn: input.dependsOn } : {}),

@@ -90,7 +90,7 @@ loopsync/
 * **Committed (optional):** `AGENTS.md`, `CLAUDE.md`, `INVARIANTS.md`, `loopsync.json` (or `loopsync.yaml`), `LOOPS.md`, `.agents/skills/loopsync-*/SKILL.md`.
 * **Gitignored (`.loopsync/`):**
   * `.loopsync/runs/<run-id>/SPEC.md` — Immutable spec with YAML frontmatter (`run_id`, `issue_number`, `base_sha`, `criteria_ids`) and numbered Acceptance Criteria (`AC-1`, `AC-2`, ...).
-  * `.loopsync/runs/<run-id>/tasks.json` — Authoritative machine state (`runId`, `specSha256`, `baseBranch`, `currentWave`, `budget`, `tasks[]` with `id`, `wave`, `title`, optional `subject`, optional `description`, `dependsOn`, `ownedPaths`, `status`, `attempts`, `failureHashes`, `commitSha`). `subject` is a short Conventional Commit subject for the worker commit, for example `fix(verify): kill tier1 process group on timeout`. `description` holds longer worker instructions so that `title` stays short; `buildWorkerPrompt` (`src/actions/wave.ts`) adds it under the title as `Description:` when it is not blank. The `task` action `add` and `set` accept `description` and `subject`. Old `tasks.json` files without these fields still parse. A task can also have an optional `savedRef` (see [Saved worker refs](#saved-worker-refs)).
+  * `.loopsync/runs/<run-id>/tasks.json` — Authoritative machine state (`runId`, `specSha256`, `baseBranch`, `currentWave`, `budget`, `tasks[]` with `id`, `wave`, `title`, optional `subject`, optional `description`, optional `context`, `dependsOn`, `ownedPaths`, `status`, `attempts`, `failureHashes`, `commitSha`). `subject` is a short Conventional Commit subject for the worker commit, for example `fix(verify): kill tier1 process group on timeout`. `description` holds longer worker instructions so that `title` stays short; `buildWorkerPrompt` (`src/actions/wave.ts`) adds it under the title as `Description:` when it is not blank. `context` is a list of `path:start-end symbol — why` pointers; the prompt lists them under `Start here (read these ranges first, not whole files):`. The `task` action `add` and `set` accept `description`, `context`, and `subject`. Old `tasks.json` files without these fields still parse, and retired budget keys such as `maxTurnsPerTask` are stripped. A task can also have an optional `savedRef` (see [Saved worker refs](#saved-worker-refs)).
   * **Plan-time protected-path rule.** A task must not own a path that the protected-path guard rejects. `task` (every op, including `list`, which validates a hand-written `tasks.json`) and `wave` (before any worker starts) fail when an `ownedPaths` entry matches a `guards.protectedPaths` glob, or when a glob entry (for example `.github/**` or `**`) covers a protected pattern's static prefix (`findProtectedOwnedPaths`, `src/guards/circuit-breaker.ts`). The error names the task id, the owned path, the protected pattern, and the fix. A rejected `add`/`set` does not change `tasks.json`. loopsync never drops the path silently. Entries like `src/**` stay valid with the default protected paths.
   * `.loopsync/runs/<run-id>/state.json` — Run state. `baseBranch` is always a local branch name. When `start` gets a commit SHA as base, it records the current branch of the main checkout if that branch contains the SHA, else `project.defaultBranch` if it contains the SHA, and keeps the original SHA in the optional `baseRef` field; the worktree still starts from the SHA. `start` fails when no such branch exists. `land` and `clean` resolve an old run's `baseBranch` that is a SHA the same way (`resolveBaseBranch`, `src/git/base-branch.ts`).
   * **Worker commit message** (`buildWorkerCommitMessage`, `src/git/commit-message.ts`). `wave` commits each worker's changes with a one-line Conventional Commit subject `<type>[(scope)][!]: <description>` of at most 72 characters, with a non-empty description and no trailing space. The source text is `subject` when it is set and not blank; a blank (empty or whitespace-only) `subject` is ignored and `title` is used. Newlines and runs of whitespace become one space. If the source text already starts with a Conventional prefix (`type: ` or `type(scope)!: `, type one of `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `build`, `ci`, `style`, `revert`), that prefix is kept. Otherwise the subject is `<type>: <text>`, where type is `fix` when the text starts with `fix`, `review fix`, or `bug`, `docs` for `doc`/`docs`, `test` for `test`/`tests` (case-insensitive), and else `feat`. Only the description is truncated, at a word boundary; when its first word is longer than the room left, that word is hard-cut to fit. The prefix is never cut (a scope that leaves fewer than 8 characters for the description is dropped). When the description is empty (whitespace-only title, or a prefix with nothing after it), it falls back to `task <taskId>`, for example `feat: task T1`. The body is the full task title, then the trailers `Loopsync-Run: <runId>`, `Loopsync-Task: <taskId>`, and `Loopsync-Attempt: <n>`.
@@ -113,9 +113,7 @@ loopsync/
   },
   "guards": {
     "protectedPaths": [".github/workflows/**", "infra/terraform/**", "**/migrations/**", "loopsync.json", "INVARIANTS.md"],
-    "lockfiles": ["pnpm-lock.yaml", "package-lock.json", "Cargo.lock", "uv.lock"],
-    "maxDiffFiles": 40,
-    "maxDiffLines": 2500
+    "lockfiles": ["pnpm-lock.yaml", "package-lock.json", "Cargo.lock", "uv.lock"]
   },
   "verification": {
     "tier1": [
@@ -133,7 +131,6 @@ loopsync/
   "circuitBreakers": {
     "maxWaveRetries": 3,
     "identicalFailureAbortCount": 3,
-    "maxTurnsPerTask": 25,
     "maxTaskWallClockSec": 900,
     "maxRunWallClockSec": 3600,
     "maxRunUsd": 15.0,
@@ -162,21 +159,19 @@ Config keys added for telemetry (schema in `src/adapters/detector.ts`):
 
 The `telemetry` section itself is optional and defaults to `{ enabled: true, content: false }`.
 
-Config keys for flaky checks and the diff-size warning (schema in `src/adapters/detector.ts`):
+Config keys for flaky checks (schema in `src/adapters/detector.ts`):
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `verification.tier1Retries` | integer 0-3 | `1` | Reruns of a failed Tier 1 check before it counts as failed. A timed-out run is never rerun. `0` keeps the old behavior (one run). |
 | `verification.tier1[].retries` | integer 0-3 | unset | Per-check override of `verification.tier1Retries`. |
-| `guards.diffWarnRatio` | number, > 0 and <= 1 | `0.8` | `verify` adds a warning when the run diff reaches this fraction of `guards.maxDiffLines` or `guards.maxDiffFiles`. |
 | `verification.tier1[].quick` | string | unset | Faster command for quick-mode verify. `{changedFiles}` becomes the changed files as POSIX single-quoted shell arguments. A check without `quick` always runs `cmd`. |
 | `verification.quickFullSuitePatterns` | string[] (globs) | lockfiles, `**/package.json`, `**/tsconfig*.json`, `**/vitest.config.*`, `**/vite.config.*`, `**/jest.config.*`, `loopsync.json`, `loopsync.yaml`, `**/test/setup/**`, `**/pyproject.toml`, `**/Cargo.toml`, `**/go.mod`, `Makefile` | A changed file that matches one of these makes quick-mode checks run their full `cmd`. |
 
-### Tier 1 retries, ANSI handling, and the diff-size warning
+### Tier 1 retries and ANSI handling
 
 * **Retries.** `runTier1Check` (`src/verify/tier1.ts`) reruns a failed, not timed-out check up to `retries` times (`check.retries`, else `verification.tier1Retries`). The check passes when a rerun passes. The result has `attempts` (one entry per run: `exitCode`, `passed`, `durationMs`, `failureHash`, `fullLogPath` (the redacted, ANSI-free log of that run; a rerun writes `<checkId>-<stamp>-a<n>.log`), and `timedOut` when set) and `flaky: true` when a failed run was followed by a passing run. The `verify.check` event records `attempts` and `flaky`.
 * **No color, no ANSI.** Tier 1 checks run with `NO_COLOR=1` and `FORCE_COLOR=0` (and `CI=true`) in env; `check.env` can override them. `stripAnsi` removes ANSI escape sequences from captured output before redaction, log writing, truncation, excerpt extraction, and failure hashing, so color codes never change a `failureHash`.
-* **Diff-size warning.** `checkDiffGuard` (`src/guards/circuit-breaker.ts`) returns `warnings` when the run diff is at or above `guards.diffWarnRatio` of a size limit but not over it. Each warning names the current and max values. `verify` adds them to its result `warnings`, and `wave` adds the candidate verify warnings to its own `warnings`. The over-limit violation names the run base SHA, says that the limit counts the whole run diff (not only the last change), and tells the user how to continue: land the verified work and start a new run for the rest, or raise `guards.maxDiffLines` / `guards.maxDiffFiles` in `loopsync.json`.
 
 ### Quick Tier 1 checks
 
@@ -189,7 +184,7 @@ Config keys for flaky checks and the diff-size warning (schema in `src/adapters/
 
 ### Saved worker refs
 
-Before `wave` deletes a worker branch, it keeps any worker commits at `refs/loopsync/<runId>/<taskId>/a<n>[-N]`. loopsync never overwrites an existing ref: when `a<n>` already points at other commits, it uses the first free `a<n>-2`, `a<n>-3`, ... (a ref that already points at the same commit is reused). When a worker's commits passed inspection but the candidate was reset (the candidate verify failed, or another task of the wave failed), `tasks.json` stores that ref on the task as `savedRef`. The next attempt of the task cherry-picks the saved commits (`--no-commit`) onto its new worker branch before the worker starts, and the worker prompt says so. On a cherry-pick conflict, loopsync aborts the cherry-pick, starts the worker from a clean branch, and names the ref in the prompt. Commits of a worker that a guard rejected (for example for protected paths) are kept on the ref but never reused automatically. A task that completes loses its `savedRef`. `clean` and `land` delete `refs/loopsync/<runId>/*`.
+Before `wave` deletes a worker branch, it keeps any worker commits at `refs/loopsync/<runId>/<taskId>/a<n>[-N]`. loopsync never overwrites an existing ref: when `a<n>` already points at other commits, it uses the first free `a<n>-2`, `a<n>-3`, ... (a ref that already points at the same commit is reused). When a worker's commits passed inspection but the candidate was reset (the candidate verify failed, or another task of the wave failed), `tasks.json` stores that ref on the task as `savedRef`. When an attempt fails, its worktree is dirty, and no other guard rejected the changed paths, loopsync commits the dirty work as `wip: failed attempt for <taskId>` before saving the ref, so the attempt still fails (with its `dirty` guard trip) but its work survives. In direct (in-place) mode that WIP commit is saved to the ref and the candidate branch is reset to its pre-attempt SHA, so the WIP commit never stays on the branch. The next attempt of the task cherry-picks the saved commits (`--no-commit`) onto its new worker branch before the worker starts, and the worker prompt says so. On a cherry-pick conflict, loopsync aborts the cherry-pick, starts the worker from a clean branch, and names the ref in the prompt. Commits of a worker that another guard rejected (for example for protected paths) are kept on the ref but never reused automatically. A task that completes loses its `savedRef`. `clean` and `land` delete `refs/loopsync/<runId>/*`.
 
 ### Telemetry
 loopsync records local, schema-versioned JSONL so that later runs can measure and improve loopsync. The code is in `src/telemetry/` (`paths.ts`, `writer.ts`, `index.ts`; Claude capture: `claude-stream.ts`, `receiver.ts`, `claude-config.ts`, `transcripts.ts`).
@@ -235,7 +230,7 @@ Other files in the same directory:
 | `wave.end` | `wave` | `harness`, `model`, `taskIds`, `status`, `passed`, `counts` (`completed`, `failed`, `blocked`, `skipped`), `durationMs`, `abortReason` (when set), `exportErrors` (only for harness `claude` with telemetry on). On an unexpected error: `status: "error"`, `passed: false`, `errorName`, no `counts`. `gitSha` is the verified candidate SHA when verify ran. |
 | `attempt.start` | `wave`, per worker | `harness`, `model`, `timeoutSec` |
 | `attempt.end` | `wave`, per worker | `exitCode` (or `null`), `timedOut`, `durationMs`, `outcome` (`passed`, `failed`, `launch_failed`), `failureHash` (on failure) |
-| `guard.trip` | `wave` worker inspection; `verify` | `guard`, `paths`. Wave guards: `dirty`, `no_change`, `owned_path`, `protected_path`, `pushed` (`paths` is the branch). Verify guards: `drift` (adds `targetRef`), `protected_path`, `diff_size` (adds `totalFiles`, `totalLines`, `violations`). |
+| `guard.trip` | `wave` worker inspection; `verify` | `guard`, `paths`. Wave guards: `dirty`, `no_change`, `owned_path`, `protected_path`, `pushed` (`paths` is the branch). Verify guards: `drift` (adds `targetRef`), `protected_path`. |
 | `redaction` | worker logs (`where: "worker.log"`), verify logs (`where: "verify.log.<checkId>"`), copied transcripts (`where: "telemetry.transcript"`), and the telemetry writer itself (`where: "telemetry.<stream>.<kind>"`) | `where`, `count`. Written only when `count > 0`. |
 | `telemetry.degraded` | `wave`, harness `claude` | `reason`, `error`. `receiver_bind_failed`: the receiver did not start, so no worker of the wave gets the OTLP env or `--settings`. `settings_write_failed`: that one attempt runs without them. |
 | `transcript.missing` | `wave`, after a Claude attempt with `telemetry.content: true` | `source` (`transcript_path` or `agent_transcript_path`), `sessionId` (or `null`), `path`, `code` (errno code or `null`). The attempt result does not change. |
@@ -656,7 +651,7 @@ Execute these steps in order. After each step, run `npm run typecheck` and `npm 
 
 ### Step 2: Implement Circuit Breakers & Guards (`src/guards/circuit-breaker.ts`)
 1. **3x Identical Failure-Hash Abort:** Given a task's `failureHashes[]` and a new `failureHash`, return `{ abort: true, reason }` if the last 3 hashes match.
-2. **Protected-Path & Blast-Radius Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified or if `maxDiffFiles` / `maxDiffLines` is exceeded. At `guards.diffWarnRatio` of a limit it returns a warning instead, and the over-limit message tells the user how to continue (see [Tier 1 retries, ANSI handling, and the diff-size warning](#tier-1-retries-ansi-handling-and-the-diff-size-warning)). When `land` rebases the run branch onto a moved base, it computes the new merge base (`git merge-base <target> HEAD` in the worktree), writes it as the run's `baseSha` in `state.json`, and re-verifies (full mode) with that `baseSha`, so the guard counts only the run's own changes. Without a rebase, `land` runs a full verify first when the HEAD receipt has any quick-mode check (see [Quick Tier 1 checks](#quick-tier-1-checks)).
+2. **Protected-Path Diff Guard:** Run `git diff --numstat <baseSha>..HEAD`, match changed paths against `guards.protectedPaths` globs, and fail if any protected path is modified. When `land` rebases the run branch onto a moved base, it computes the new merge base (`git merge-base <target> HEAD` in the worktree), writes it as the run's `baseSha` in `state.json`, and re-verifies (full mode) with that `baseSha`, so the guard counts only the run's own changes. Without a rebase, `land` runs a full verify first when the HEAD receipt has any quick-mode check (see [Quick Tier 1 checks](#quick-tier-1-checks)).
 3. **Secret Redactor:** Compile regexes for common tokens (`ghp_`, `gho_`, `sk-`, `AKIA`, `Bearer ` high-entropy strings) and expose `redactSecrets(text: string): string` used before writing logs, receipts, or `pr-body.md`.
 
 ### Step 3: Implement Worktree & GitHub Lifecycle (`src/git/worktree.ts`, `src/git/github.ts`)
@@ -687,7 +682,7 @@ Execute these steps in order. After each step, run `npm run typecheck` and `npm 
 4. **`src/bin/loopsync-mcp.ts`:** Instantiate `@modelcontextprotocol/sdk` `McpServer` over `StdioServerTransport` and register every action in `registry.ts` automatically as an MCP tool.
 
 ### Step 6: Add Harness Launchers & Bundled Skills
-1. **`src/harnesses/claude.ts`:** Generate a temporary `loopsync-mcp.json` pointing to `loopsync-mcp`, and launch `claude -p "<prompt>" --mcp-config <file> --permission-mode dontAsk --output-format stream-json --verbose --max-turns <N> --max-budget-usd <X>`.
+1. **`src/harnesses/claude.ts`:** Generate a temporary `loopsync-mcp.json` pointing to `loopsync-mcp`, and launch `claude -p "<prompt>" --mcp-config <file> --permission-mode dontAsk --output-format stream-json --verbose --max-budget-usd <X>`.
 2. **`src/harnesses/codex.ts`:** Launch `codex exec --sandbox workspace-write --json "<prompt>"` (or `--sandbox read-only` for planning).
 3. **`bundled-skills/loopsync-spec/SKILL.md` & `bundled-skills/loopsync-loop/SKILL.md`:** Write concise, portable Agent Skills instructing the agent to produce `SPEC.md` + `tasks.json`, work one task at a time, call `loopsync verify` before committing, and never push directly.
 

@@ -72,18 +72,6 @@ async function emitVerifyGuardTrips(
   if (protectedPaths.length > 0) {
     await emitEvent(telemetry, "guard.trip", { guard: "protected_path", paths: protectedPaths });
   }
-  const sizeViolations = guard.violations.filter(
-    (violation) => !violation.startsWith(PROTECTED_VIOLATION)
-  );
-  if (sizeViolations.length > 0) {
-    await emitEvent(telemetry, "guard.trip", {
-      guard: "diff_size",
-      paths: guard.changedFiles,
-      totalFiles: guard.totalFiles,
-      totalLines: guard.totalLines,
-      violations: sizeViolations,
-    });
-  }
 }
 
 export const verifyInputSchema = z
@@ -121,8 +109,6 @@ export interface VerifyResult {
   tier1: VerificationReceipt["tier1"];
   tier3?: VerificationReceipt["tier3"];
   receiptPath: string;
-  /** Non-blocking notices, for example a run diff near guards.maxDiffLines / maxDiffFiles. */
-  warnings: string[];
 }
 
 const AD_HOC_RUN_ID = "adhoc";
@@ -238,13 +224,9 @@ export async function runVerify(
     guard = await checkDiffGuard(cwd, {
       baseSha,
       protectedPaths: config.guards.protectedPaths,
-      maxDiffFiles: config.guards.maxDiffFiles,
-      maxDiffLines: config.guards.maxDiffLines,
-      diffWarnRatio: config.guards.diffWarnRatio,
       exemptPaths: options.exemptProtectedPaths,
     });
   }
-  const warnings: string[] = [...(guard?.warnings ?? [])];
 
   const tier1: VerificationReceipt["tier1"] = [];
   const requiredResults: CommandResult[] = [];
@@ -515,7 +497,6 @@ export async function runVerify(
     tier1,
     ...(tier3 ? { tier3 } : {}),
     receiptPath: writtenReceiptPath,
-    warnings,
   };
 }
 

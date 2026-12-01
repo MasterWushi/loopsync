@@ -30,7 +30,6 @@ function makeTasks(): TasksJson {
     baseBranch: "main",
     currentWave: 1,
     budget: {
-      maxTurnsPerTask: 25,
       maxTaskWallClockSec: 900,
       maxRunWallClockSec: 3600,
       maxRunUsd: 15,
@@ -42,6 +41,7 @@ function makeTasks(): TasksJson {
         title: "Add probe",
         dependsOn: [],
         ownedPaths: ["src/probe.ts"],
+        context: ["src/probe.ts:1-20 addProbe — entry to extend"],
         status: "completed",
         attempts: 1,
         failureHashes: [],
@@ -126,6 +126,24 @@ describe("state store", () => {
     });
   });
 
+  it("strips a retired budget key from an old tasks.json", async () => {
+    await writeFileAtomic(
+      tasksPath(dir, "issue-7"),
+      JSON.stringify({
+        runId: "issue-7",
+        budget: { maxTurnsPerTask: 25, maxRunUsd: 3 },
+        tasks: [{ id: "T1", title: "Old" }],
+      })
+    );
+    const tasks = await readTasks(dir, "issue-7");
+    expect(tasks.budget).toEqual({
+      maxTaskWallClockSec: 900,
+      maxRunWallClockSec: 3600,
+      maxRunUsd: 3,
+    });
+    expect(tasks.budget).not.toHaveProperty("maxTurnsPerTask");
+  });
+
   it("writes and reads run state", async () => {
     await writeRunState(dir, "issue-7", {
       runId: "issue-7",
@@ -150,6 +168,7 @@ describe("state store", () => {
     expect(markdown).toContain("## Wave 0");
     expect(markdown).toContain("## Wave 1");
     expect(markdown).toContain("Add probe");
+    expect(markdown).toContain("src/probe.ts:1-20 addProbe — entry to extend");
     expect(markdown).toContain("1/2 tasks completed");
 
     const path = await writeExecutionMd(dir, "issue-7", tasks);

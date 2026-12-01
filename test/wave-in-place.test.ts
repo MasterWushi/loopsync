@@ -95,6 +95,10 @@ async function writeFakeHarness(root: string): Promise<string> {
     [
       "#!/bin/sh",
       "set -eu",
+      'if [ "${FAKE_MODE:-ok}" = "fail-after-write" ]; then',
+      "  printf 'work\\n' > \"$FAKE_FILE\"",
+      "  exit 1",
+      "fi",
       'if [ -n "${FAKE_FILE:-}" ]; then',
       '  file="$FAKE_FILE"',
       "else",
@@ -131,7 +135,7 @@ describe("wave in-place layout", () => {
 
   beforeEach(async () => {
     root = await makeTempDir("loopsync-wave-in-place-");
-    for (const key of ["LOOPSYNC_CLAUDE_BIN", "FAKE_FILE"]) {
+    for (const key of ["LOOPSYNC_CLAUDE_BIN", "FAKE_FILE", "FAKE_MODE"]) {
       saved[key] = process.env[key];
     }
   });
@@ -211,6 +215,35 @@ describe("wave in-place layout", () => {
 
     await expect(runWave(fixture.repo)).rejects.toThrow(/uncommitted changes/);
     expect(await git(fixture.linked, ["status", "--porcelain"])).toBe("?? scratch.txt\n");
+  });
+
+  it("saves failed direct-attempt dirty work without leaving the WIP commit on the branch", async () => {
+    const fixture = await setupInPlaceRun(root, [{ id: "T1", title: "Only task" }]);
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+    process.env.FAKE_FILE = "task-T1.txt";
+    process.env.FAKE_MODE = "fail-after-write";
+
+    const first = await runWave(fixture.repo);
+
+    expect(first.passed).toBe(false);
+    const ref = `refs/loopsync/${RUN_ID}/T1/a1`;
+    expect((await git(fixture.repo, ["rev-parse", "--verify", "--quiet", ref])).trim()).toMatch(
+      /^[0-9a-f]{40}$/
+    );
+    // The failed WIP commit was saved to the ref and removed from the candidate branch.
+    expect((await git(fixture.linked, ["rev-parse", "HEAD"])).trim()).toBe(fixture.preWaveSha);
+    expect(await git(fixture.linked, ["status", "--porcelain"])).toBe("");
+    expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.savedRef).toBe(ref);
+
+    delete process.env.FAKE_MODE;
+    const second = await runWave(fixture.repo);
+
+    expect(second.action).toBe("advanced");
+    expect((await git(fixture.linked, ["rev-parse", "HEAD^"])).trim()).toBe(fixture.preWaveSha);
+    expect(await git(fixture.linked, ["show", "--name-only", "--format=", "HEAD"])).toBe(
+      "task-T1.txt\n"
+    );
+    expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.status).toBe("completed");
   });
 
   it("rolls a failed single-task wave back to the pre-wave commit only", async () => {

@@ -23,8 +23,6 @@ export interface HarnessLaunchOptions {
   cwd: string;
   prompt: string;
   mode: "plan" | "work";
-  /** Turn cap; only the Claude harness has a CLI flag for it. */
-  maxTurns?: number;
   /** USD cap; only the Claude harness has a CLI flag for it. */
   maxBudgetUsd?: number;
   timeoutSec: number;

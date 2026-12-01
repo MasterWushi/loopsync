@@ -24,6 +24,7 @@ import {
   writeTasks,
   type Task,
 } from "../src/state/store.js";
+import { flushTelemetry, telemetryStreamPath } from "../src/telemetry/index.js";
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
 
 const RUN_ID = "run1";
@@ -41,7 +42,6 @@ interface SetupOptions {
   tasks?: Array<Partial<Task> & { id: string; title: string }>;
   tier1?: Tier1Check[];
   staggerMs?: number;
-  guards?: Record<string, unknown>;
 }
 
 async function setupRun(root: string, options: SetupOptions = {}): Promise<Fixture> {
@@ -61,9 +61,6 @@ async function setupRun(root: string, options: SetupOptions = {}): Promise<Fixtu
   };
   if (options.staggerMs !== undefined) {
     config.wave = { fanoutStaggerMs: options.staggerMs };
-  }
-  if (options.guards !== undefined) {
-    config.guards = options.guards;
   }
   await writeFixture(repo, "loopsync.json", JSON.stringify(config));
   await git(repo, ["add", "-A"]);
@@ -120,6 +117,18 @@ async function writeFakeHarness(root: string): Promise<string> {
       'if [ -n "${FAKE_SLEEP:-}" ]; then sleep "$FAKE_SLEEP"; fi',
       'if [ "${FAKE_MODE:-ok}" = "fail" ]; then',
       '  echo "fake harness failure" >&2',
+      "  exit 1",
+      "fi",
+      'if [ "${FAKE_MODE:-ok}" = "dirtyfail" ]; then',
+      "  dir=$(pwd)",
+      "  task=${dir##*--}",
+      '  if [ -n "${FAKE_FILE:-}" ]; then',
+      '    file="$FAKE_FILE"',
+      "  else",
+      '    file="task-$task.txt"',
+      "  fi",
+      '  echo work > "$file"',
+      '  echo dirty >> README.md',
       "  exit 1",
       "fi",
       'if [ -n "${FAKE_FILE:-}" ]; then',
@@ -443,21 +452,6 @@ describe("wave action", () => {
     expect(result.warnings[0]).toContain("shared linked dependency directory may be stale");
   });
 
-  it("includes the candidate verify diff-limit warning in its warnings", async () => {
-    const fixture = await setupRun(root, {
-      tasks: [{ id: "T1", title: "Near limit" }],
-      guards: { maxDiffLines: 1 },
-    });
-    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
-
-    const result = await runWave(fixture.repo, NO_WAIT);
-
-    expect(result.passed).toBe(true);
-    const warning = result.warnings.find((entry) => entry.includes("near the size limit"));
-    expect(warning).toBeDefined();
-    expect(warning).toContain("1 of max 1 lines");
-  });
-
   it("--dry-run prints the plan and changes nothing", async () => {
     const fixture = await setupRun(root, {
       tasks: [
@@ -577,6 +571,40 @@ describe("wave action", () => {
     const prompt = result.plan[0]?.argv.args.at(-1) ?? "";
     expect(prompt).toContain(loopsyncCliVerifyCommand());
     expect(prompt).not.toContain("MCP tool");
+  });
+
+  it("--dry-run puts the task context under the title in the worker prompt", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [
+        {
+          id: "T1",
+          title: "First",
+          context: ["src/a.ts:1-20 main — entry point to extend"],
+        },
+      ],
+    });
+    const input = waveInputSchema.parse({ runId: RUN_ID, harness: "pi", dryRun: true });
+    const result = await waveAction.handler(input, { repoRoot: fixture.repo });
+
+    const prompt = result.plan[0]?.argv.args.at(-1) ?? "";
+    expect(prompt).toContain(
+      "Start here (read these ranges first, not whole files):\n- src/a.ts:1-20 main — entry point to extend"
+    );
+    expect(prompt).toContain("Make the first edit early and iterate");
+  });
+
+  it("--dry-run gives Claude workers the Tier 1 check commands", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "First" }],
+      tier1: [{ id: "typecheck", cmd: "npm run typecheck", timeoutSec: 10, required: true }],
+    });
+    const input = waveInputSchema.parse({ runId: RUN_ID, harness: "claude", dryRun: true });
+    const result = await waveAction.handler(input, { repoRoot: fixture.repo });
+
+    const args = result.plan[0]?.argv.args ?? [];
+    const allowed = (args[args.indexOf("--allowedTools") + 1] ?? "").split(",");
+    expect(allowed).toContain("Bash(npm run typecheck:*)");
+    expect(allowed).toContain("Bash(rg:*)");
   });
 
   it("--dry-run puts the task description under the title in the worker prompt", async () => {
@@ -702,6 +730,73 @@ describe("wave action", () => {
       expect(task?.status).toBe("completed");
       expect(task?.savedRef).toBeUndefined();
       expect(await refSha(fixture.repo, `refs/loopsync/${RUN_ID}/T1/a2`)).toMatch(/^[0-9a-f]{40}$/);
+    });
+
+    it("saves a failed attempt's dirty work and reuses it next attempt", async () => {
+      const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+      process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+      process.env.FAKE_MODE = "dirtyfail";
+
+      const first = await runWave(fixture.repo, NO_WAIT);
+      expect(first.action).toBe("failed");
+      const ref = `refs/loopsync/${RUN_ID}/T1/a1`;
+      expect(await refSha(fixture.repo, ref)).toMatch(/^[0-9a-f]{40}$/);
+      expect((await git(fixture.repo, ["show", `${ref}:task-T1.txt`])).trim()).toBe("work");
+      const failed = (await readTasks(fixture.repo, RUN_ID)).tasks[0];
+      expect(failed?.status).toBe("failed");
+      expect(failed?.savedRef).toBe(ref);
+      // The candidate is back at its pre-wave state; the work lives only on the ref.
+      expect((await git(fixture.worktreePath, ["rev-parse", "HEAD"])).trim()).toBe(
+        fixture.preWaveSha
+      );
+      expect(await fileExists(join(fixture.worktreePath, "task-T1.txt"))).toBe(false);
+
+      // The dirty guard keeps the full paths: an unstaged edit (` M`) and an untracked file (`??`).
+      await flushTelemetry();
+      const events = (
+        await readFile(telemetryStreamPath(fixture.repo, RUN_ID, "events"), "utf8")
+      )
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const dirtyTrip = events.find(
+        (event) => event.kind === "guard.trip" && event.guard === "dirty"
+      );
+      expect(dirtyTrip?.paths).toEqual(
+        expect.arrayContaining(["README.md", "task-T1.txt"])
+      );
+
+      delete process.env.FAKE_MODE;
+      process.env.FAKE_FILE = "extra.txt";
+      process.env.FAKE_ARGS_OUT = join(root, "args.txt");
+
+      const second = await runWave(fixture.repo, NO_WAIT);
+      expect(second.action).toBe("advanced");
+      expect(second.warnings).toContain(`Task T1: reused saved commits from ${ref}.`);
+      const prompt = await readFile(join(root, "args.txt"), "utf8");
+      expect(prompt).toContain("## Saved work from an earlier attempt");
+      expect(prompt).toContain(`cherry-picked its 1 commit(s) from ${ref}`);
+      expect(await readFile(join(fixture.worktreePath, "README.md"), "utf8")).toContain("dirty");
+      expect(await fileExists(join(fixture.worktreePath, "task-T1.txt"))).toBe(true);
+      expect(await fileExists(join(fixture.worktreePath, "extra.txt"))).toBe(true);
+
+      const task = (await readTasks(fixture.repo, RUN_ID)).tasks[0];
+      expect(task?.status).toBe("completed");
+      expect(task?.savedRef).toBeUndefined();
+    });
+
+    it("keeps a failed dirty protected-path attempt on a ref but never sets savedRef", async () => {
+      const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
+      process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+      process.env.FAKE_MODE = "dirtyfail";
+      process.env.FAKE_FILE = "loopsync.json";
+
+      const result = await runWave(fixture.repo, NO_WAIT);
+
+      expect(result.action).toBe("failed");
+      expect(result.tasks[0]?.reason).toContain("Protected paths modified");
+      expect(await refSha(fixture.repo, `refs/loopsync/${RUN_ID}/T1/a1`)).toMatch(/^[0-9a-f]{40}$/);
+      expect((await readTasks(fixture.repo, RUN_ID)).tasks[0]?.savedRef).toBeUndefined();
     });
 
     it("saves the ref of a passing worker when another task fails, but not for the failed task", async () => {

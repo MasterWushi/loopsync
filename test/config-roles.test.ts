@@ -179,11 +179,10 @@ describe("profile and config actions", () => {
     expect(await runConfig({ op: "get", key: "roles.builder.model" }, env)).toMatchObject({ value: null });
     const set = await runConfig({ op: "set", key: "roles.builder.model", value: "deepseek-v5-flash" }, env);
     expect(set).toMatchObject({ op: "set", value: "deepseek-v5-flash", previous: null });
-    await runConfig({ op: "set", key: "roles.builder.maxTurns", value: "40" }, env);
     // A numeric-looking model id stays a string.
     await runConfig({ op: "set", key: "roles.reviewer.model", value: "1017" }, env);
     expect(JSON.parse(await readFile(join(home, "config.json"), "utf8"))).toEqual({
-      roles: { builder: { model: "deepseek-v5-flash", maxTurns: 40 }, reviewer: { model: "1017" } },
+      roles: { builder: { model: "deepseek-v5-flash" }, reviewer: { model: "1017" } },
     });
     expect(await runConfig({ op: "get", key: "roles.builder.model" }, env)).toMatchObject({
       value: "deepseek-v5-flash",

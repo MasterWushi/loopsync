@@ -10,7 +10,7 @@ contract for how they work. All rules in `INVARIANTS.md` still apply: every new 
   ```ts
   interface HarnessLaunchOptions {
     cwd: string; prompt: string; mode: "plan" | "work";
-    maxTurns?: number; maxBudgetUsd?: number; timeoutSec: number;
+    maxBudgetUsd?: number; timeoutSec: number;
     mcpConfigDir: string;   // where a harness may write its temp MCP config
     logPath: string;        // full raw stdout/stderr spillover
     signal?: AbortSignal;
@@ -46,13 +46,17 @@ Claude harness with a non-Claude model is allowed. Unsupported role fields such 
    branch `loopsync/<runId>--<taskId>` from candidate `HEAD`.
 4. Launch workers in parallel with a **5-second stagger** between starts (the first worker warms the
    provider prompt cache for the shared prefix). Cap at `--max-workers`.
-5. Worker prompt = static prefix (AGENTS.md content if present, pinned SPEC.md, the task) then the
-   dynamic suffix (attempt number, last failure excerpt, budget). No timestamps or ids in the prefix.
+5. Worker prompt = static prefix (AGENTS.md content if present, pinned SPEC.md, the task with its
+   optional `context` read-first pointers) then the dynamic suffix (attempt number, last failure
+   excerpt, budget). No timestamps or ids in the prefix.
 6. Workers never commit or push. After a worker exits cleanly, the orchestrator commits its
    changes (`loopsync(<taskId>): <title>`) in the worker worktree, then asserts:
    worktree toplevel is correct; the remote branch was not pushed; every changed path matches the
    task's `ownedPaths` (if non-empty) and no protected path is changed.
-   A worker that breaks a guard fails its task.
+   A worker that breaks a guard fails its task. If an attempt fails and leaves dirty changes that
+   no other guard rejected, the orchestrator commits them as `wip: failed attempt for <taskId>` and
+   saves the commit to a ref, so the next attempt can reuse it; in direct mode the candidate is
+   reset to its pre-wave SHA.
 7. Integrate: cherry-pick each successful worker's commits onto the candidate in task-id order.
    A cherry-pick conflict aborts the cherry-pick and fails that task.
 8. Run `verify` on the integrated candidate (worker-green is not candidate-green).
@@ -160,7 +164,7 @@ dependency cycles, writes atomically, and re-renders `EXECUTION.md`.
 - `task retry --run-id <id> --id T1` — set a `failed` or `blocked` task back to `pending`.
   Keeps `attempts` and `failureHashes`; clears `commitSha`. Refuses `completed`, `skipped`,
   `pending`, and `in_progress`.
-- `task budget --run-id <id> [--max-run-usd] [--max-turns-per-task]
+- `task budget --run-id <id> [--max-run-usd]
   [--max-task-wall-clock-sec] [--max-run-wall-clock-sec]` — change the run budget.
 - CLI list flags split on commas: `--owned-paths a,b` and `--owned-paths ""` (clears). MCP
   clients pass arrays directly.

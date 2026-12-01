@@ -182,76 +182,11 @@ describe("checkDiffGuard", () => {
     expect(result.protectedMatches).toEqual([".github/workflows/ci.yml"]);
   });
 
-  it("enforces the file blast radius", async () => {
-    const result = await checkDiffGuard(dir, {
-      baseSha,
-      protectedPaths: [],
-      maxDiffFiles: 1,
-    });
-    expect(result.ok).toBe(false);
-    expect(result.violations.join(" ")).toMatch(/2 files \(max 1\)/);
-  });
-
-  it("enforces the line blast radius", async () => {
-    const result = await checkDiffGuard(dir, {
-      baseSha,
-      protectedPaths: [],
-      maxDiffLines: 2,
-    });
-    expect(result.ok).toBe(false);
-    expect(result.violations.join(" ")).toMatch(/3 lines \(max 2\)/);
-  });
-
-  it("passes a small diff under the limits", async () => {
-    const result = await checkDiffGuard(dir, {
-      baseSha,
-      protectedPaths: [],
-      maxDiffFiles: 10,
-      maxDiffLines: 10,
-    });
+  it("passes a diff with no protected paths and reports its size", async () => {
+    const result = await checkDiffGuard(dir, { baseSha, protectedPaths: [] });
     expect(result.ok).toBe(true);
     expect(result.violations).toEqual([]);
-    expect(result.warnings).toEqual([]);
-  });
-
-  it("over-limit message names the base SHA, the whole-run scope, and how to continue", async () => {
-    const result = await checkDiffGuard(dir, { baseSha, protectedPaths: [], maxDiffLines: 2 });
-    const message = result.violations.join(" ");
-    expect(message).toContain(baseSha.slice(0, 12));
-    expect(message).toMatch(/whole run diff/);
-    expect(message).toMatch(/land the verified work and start a new run/);
-    expect(message).toMatch(/guards\.maxDiffLines \/ guards\.maxDiffFiles in loopsync\.json/);
-  });
-
-  it("warns at diffWarnRatio of a limit without failing", async () => {
-    // The fixture diff is 2 files and 3 lines.
-    const result = await checkDiffGuard(dir, {
-      baseSha,
-      protectedPaths: [],
-      maxDiffFiles: 2,
-      maxDiffLines: 3,
-    });
-    expect(result.ok).toBe(true);
-    expect(result.warnings).toHaveLength(2);
-    expect(result.warnings?.join(" ")).toMatch(/2 of max 2 files/);
-    expect(result.warnings?.join(" ")).toMatch(/3 of max 3 lines/);
-
-    const below = await checkDiffGuard(dir, {
-      baseSha,
-      protectedPaths: [],
-      maxDiffFiles: 10,
-      maxDiffLines: 4,
-      diffWarnRatio: 0.8,
-    });
-    expect(below.warnings).toEqual([]);
-
-    const custom = await checkDiffGuard(dir, {
-      baseSha,
-      protectedPaths: [],
-      maxDiffFiles: 10,
-      maxDiffLines: 4,
-      diffWarnRatio: 0.75,
-    });
-    expect(custom.warnings).toEqual([expect.stringMatching(/3 of max 4 lines \(75%, warn at 75%\)/)]);
+    expect(result.totalFiles).toBe(2);
+    expect(result.totalLines).toBe(3);
   });
 });

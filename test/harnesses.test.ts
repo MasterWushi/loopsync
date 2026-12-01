@@ -5,7 +5,11 @@ import {
   DEFAULT_LOOPSYNC_CONFIG,
   loopsyncConfigSchema,
 } from "../src/adapters/detector.js";
-import { buildClaudeArgv, writeClaudeMcpConfig } from "../src/harnesses/claude.js";
+import {
+  buildClaudeArgv,
+  deriveWorkerCommandTools,
+  writeClaudeMcpConfig,
+} from "../src/harnesses/claude.js";
 import { buildCodexArgv } from "../src/harnesses/codex.js";
 import { getHarness } from "../src/harnesses/index.js";
 import {
@@ -44,7 +48,6 @@ describe("harness launchers", () => {
       prompt: "do the task",
       cwd: dir,
       mcpConfigPath: "/tmp/loopsync-mcp.json",
-      maxTurns: 7,
       maxBudgetUsd: 2.5,
     });
     expect(argv).toEqual([
@@ -60,10 +63,25 @@ describe("harness launchers", () => {
       "--output-format",
       "stream-json",
       "--verbose",
-      "--max-turns",
-      "7",
       "--max-budget-usd",
       "2.5",
+    ]);
+  });
+
+  it("derives worker Bash rules from the Tier 1 checks", () => {
+    expect(
+      deriveWorkerCommandTools([
+        { cmd: "npm run lint" },
+        { cmd: "pnpm test --run", quick: "npx vitest related --run {changedFiles}" },
+        { cmd: "pnpm exec tsc --noEmit" },
+        { cmd: "true" },
+      ])
+    ).toEqual([
+      "Bash(npm run lint:*)",
+      "Bash(pnpm test --run:*)",
+      "Bash(npx vitest:*)",
+      "Bash(pnpm exec tsc:*)",
+      "Bash(true:*)",
     ]);
   });
 
@@ -399,7 +417,6 @@ describe("harness isolation from user settings", () => {
       prompt: "p",
       cwd: base.cwd,
       mcpConfigPath: "/m/loopsync-mcp.json",
-      maxTurns: 3,
       maxBudgetUsd: 1,
       inheritUserSettings: true,
     });
@@ -413,8 +430,6 @@ describe("harness isolation from user settings", () => {
       "--output-format",
       "stream-json",
       "--verbose",
-      "--max-turns",
-      "3",
       "--max-budget-usd",
       "1",
     ]);

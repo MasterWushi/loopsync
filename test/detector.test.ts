@@ -195,13 +195,12 @@ describe("detectProject", () => {
     await writeFixture(
       dir,
       "loopsync.yaml",
-      "guards:\n  maxDiffFiles: 7\nverification:\n  tier1:\n    - id: t\n      cmd: echo t\n"
+      "guards:\n  lockfiles:\n    - custom.lock\nverification:\n  tier1:\n    - id: t\n      cmd: echo t\n"
     );
     const config = await loadLoopsyncConfig(dir);
     expect(config).not.toBeNull();
     expect(config?.project.defaultBranch).toBe("main");
-    expect(config?.guards.maxDiffFiles).toBe(7);
-    expect(config?.guards.maxDiffLines).toBe(2500);
+    expect(config?.guards.lockfiles).toEqual(["custom.lock"]);
     expect(config?.guards.protectedPaths).toContain(".github/workflows/**");
     expect(config?.verification.tier1[0]).toEqual({
       id: "t",
@@ -254,7 +253,7 @@ describe("detectProject", () => {
     });
   });
 
-  it("ignores retired guard toggles in old configs", async () => {
+  it("strips retired guard and budget keys from old configs", async () => {
     await writeFixture(
       dir,
       "loopsync.json",
@@ -263,22 +262,36 @@ describe("detectProject", () => {
           allowExternalPrCheckout: true,
           allowWorkerPush: true,
           maxDiffFiles: 7,
+          maxDiffLines: 100,
+          diffWarnRatio: 0.5,
         },
+        circuitBreakers: { maxTurnsPerTask: 25 },
+        roles: { builder: { model: "old-model", maxTurns: 40 } },
       })
     );
     const config = await loadLoopsyncConfig(dir);
-    expect(config?.guards.maxDiffFiles).toBe(7);
+    expect(config).not.toBeNull();
+    expect(config?.roles?.builder).toEqual({ model: "old-model" });
     expect(config?.guards).not.toHaveProperty("allowExternalPrCheckout");
     expect(config?.guards).not.toHaveProperty("allowWorkerPush");
+    expect(config?.guards).not.toHaveProperty("maxDiffFiles");
+    expect(config?.guards).not.toHaveProperty("maxDiffLines");
+    expect(config?.guards).not.toHaveProperty("diffWarnRatio");
+    expect(config?.circuitBreakers).not.toHaveProperty("maxTurnsPerTask");
+    expect(config?.circuitBreakers.maxTaskWallClockSec).toBe(900);
   });
 
   it("returns null when no config exists", async () => {
     expect(await loadLoopsyncConfig(dir)).toBeNull();
-    expect(DEFAULT_LOOPSYNC_CONFIG.guards.maxDiffFiles).toBe(40);
+    expect(DEFAULT_LOOPSYNC_CONFIG.circuitBreakers.maxTaskWallClockSec).toBe(900);
   });
 
   it("rejects invalid config", async () => {
-    await writeFixture(dir, "loopsync.json", JSON.stringify({ guards: { maxDiffFiles: -1 } }));
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({ circuitBreakers: { maxTaskWallClockSec: -1 } })
+    );
     await expect(loadLoopsyncConfig(dir)).rejects.toThrow(/Invalid loopsync config/);
   });
 

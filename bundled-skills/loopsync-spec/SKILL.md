@@ -36,7 +36,7 @@ Produce a plan that a fresh-context agent can execute without this conversation.
    - One task = one small, reviewable change.
    - Same wave = independent; `dependsOn` crosses waves only.
    - `ownedPaths` must not overlap between tasks unless they are sequential.
-   - Keep each task under 25 agent turns.
+   - Give each task `context` pointers to the code it must read first.
 5. Run `loopsync task list --run-id <run-id>` (or the `task` MCP tool with op `list`)
    to validate `tasks.json` and render `EXECUTION.md` (do not hand-edit it).
 6. Report the run id, task count, and wave count. Stop. Do not write product code.

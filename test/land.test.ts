@@ -305,8 +305,8 @@ describe("land", () => {
     expect((await readRunState(repo, runId)).status).toBe("landed");
   });
 
-  it("guards only the run's own changes after rebasing onto a moved base", async () => {
-    const { repo, runId, worktreePath, baseSha } = await setupRun({ maxDiffFiles: 2 });
+  it("updates baseSha after rebasing onto a moved base", async () => {
+    const { repo, runId, worktreePath, baseSha } = await setupRun();
     await commitWork(worktreePath, "run.txt", "run\n");
     await verifyAction.handler({ runId }, { repoRoot: repo });
     for (let index = 0; index < 5; index += 1) {

@@ -87,7 +87,6 @@ export interface RoleConfig {
   allowExtensions?: string[];
   toolProfile: ToolProfile;
   targetDurationSec?: number;
-  maxTurns?: number;
   maxRounds?: number;
   requireCrossVendorFromBuilder?: boolean;
   fallback?: Array<{

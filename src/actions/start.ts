@@ -450,7 +450,6 @@ export const startAction = defineAction({
       baseBranch,
       currentWave: 0,
       budget: {
-        maxTurnsPerTask: config.circuitBreakers.maxTurnsPerTask,
         maxTaskWallClockSec: config.circuitBreakers.maxTaskWallClockSec,
         maxRunWallClockSec: config.circuitBreakers.maxRunWallClockSec,
         maxRunUsd: config.circuitBreakers.maxRunUsd,
