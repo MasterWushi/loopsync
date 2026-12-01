@@ -28,5 +28,8 @@
   },
   "telemetry": {
     "content": true
+  },
+  "harness": {
+    "model": "deepseek-v4.1-flash"
   }
 }

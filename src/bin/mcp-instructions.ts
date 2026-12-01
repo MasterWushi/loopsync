@@ -12,6 +12,7 @@ export const MCP_SERVER_INSTRUCTIONS = [
   "wave, verify, get an independent review from a separate read-only subagent (never review",
   "your own work), then call land to merge the run into the local base branch and continue.",
   "Use clean to remove a failed or replaced run.",
+  "Use one session per run: after land, hand off the next item to a new session.",
   "",
   "Never ask the user to type loopsync commands. wave can run for many minutes; it is safe to",
   "let it run in the background.",

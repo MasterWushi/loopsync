@@ -64,8 +64,12 @@ work, and you land it on the local base branch without asking.
    `land` rebases on the base branch when it moved, verifies again, fast-forwards the
    local base branch, and removes the worktree. It never pushes. If `land` fails, read
    the error, fix the cause in the run (or `clean` and start again), and retry once.
-8. Continue: when more work is queued (a backlog), start the next item from the updated
-   base. Otherwise report.
+8. Continue in a new session. Each run gets its own session, because a long session
+   reads all of its old context again on every turn. After `land` (or `clean`), do not
+   call `start` again in this session. When more work is queued (a backlog), write a short
+   handoff: the base commit, the next item, its criteria, and open decisions. If your host
+   has a tool that starts a new thread or session, start one with the handoff. Otherwise
+   give the handoff to the user and tell them to start a new session. Then report.
 9. Report in five lines or fewer, in plain words for a reader who does not read code:
    what changed for the user, the landed commit, the checks that passed, open
    questions, and what is next.
@@ -79,3 +83,4 @@ work, and you land it on the local base branch without asking.
   All product edits happen in the run worktree; only `land` updates the base branch.
 - Never weaken or skip a check to make `verify` pass.
 - Do not start a second path while a run is active unless the user asks.
+- One run per session. Never call `start` in a session that already landed or cleaned a run.

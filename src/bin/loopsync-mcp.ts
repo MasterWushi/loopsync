@@ -9,6 +9,7 @@ import { maybeStartBackgroundUpdate } from "../actions/update.js";
 import { resolveRepoRoot } from "../git/worktree.js";
 import { VERSION } from "../version.js";
 import { MCP_SERVER_INSTRUCTIONS } from "./mcp-instructions.js";
+import { formatMcpResult } from "./mcp-result.js";
 
 function errorMessage(error: unknown): string {
   if (error instanceof z.ZodError) {
@@ -44,7 +45,7 @@ async function main(): Promise<void> {
             "mcp"
           );
           return {
-            content: [{ type: "text" as const, text: JSON.stringify(result ?? null, null, 2) }],
+            content: [{ type: "text" as const, text: formatMcpResult(result) }],
           };
         } catch (error) {
           return {
