@@ -1,12 +1,17 @@
-import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { redactSecretsCounted } from "../guards/circuit-breaker.js";
 import { TELEMETRY_TOKEN_ENV } from "../telemetry/claude-config.js";
 import { truncateLoudly } from "../verify/tier1.js";
+import {
+  defaultStopSteps,
+  signalGroup,
+  spawnInGroup,
+  stopProcessGroup,
+  usesProcessGroups,
+} from "./process-group.js";
 import type { HarnessCommand, HarnessLaunchOptions, HarnessResult } from "./types.js";
 
-const KILL_GRACE_MS = 2000;
 const DEFAULT_EXCERPT_CHARS = 4000;
 
 /**
@@ -53,21 +58,32 @@ export function buildSpawnEnv(
   return env;
 }
 
+/** Grace delays for the stop sequence (tests use short values). */
+export interface LaunchStopOptions {
+  /** Wait after SIGINT before SIGTERM. Default 3 s. */
+  intGraceMs?: number;
+  /** Wait after SIGTERM before SIGKILL. Default 5 s. */
+  termGraceMs?: number;
+}
+
 /**
- * Spawn a harness with an argv array (never a shell), enforce the timeout with
- * SIGTERM then SIGKILL, spill redacted output to `logPath`, and return a loud excerpt.
+ * Spawn a harness with an argv array (never a shell) in its own process group, enforce
+ * the timeout and AbortSignal with the group stop sequence (SIGINT, SIGTERM, SIGKILL),
+ * spill redacted output to `logPath`, and return a loud excerpt.
  * Stdout is also kept on its own, redacted, in `HarnessResult.stdout`.
  */
 export async function launchHarness(
   command: HarnessCommand,
-  options: HarnessLaunchOptions
+  options: HarnessLaunchOptions,
+  stopOptions: LaunchStopOptions = {}
 ): Promise<HarnessResult> {
   await mkdir(dirname(options.logPath), { recursive: true });
   const startedAt = Date.now();
   const timeoutMs = Math.max(1, Math.floor(options.timeoutSec * 1000));
+  const steps = defaultStopSteps(stopOptions.intGraceMs, stopOptions.termGraceMs);
 
   return new Promise<HarnessResult>((resolve, reject) => {
-    const child = spawn(command.cmd, command.args, {
+    const child = spawnInGroup(command.cmd, command.args, {
       cwd: options.cwd,
       env: buildSpawnEnv(command),
       stdio: [command.stdin ?? "ignore", "pipe", "pipe"],
@@ -76,27 +92,27 @@ export async function launchHarness(
     const stdoutChunks: string[] = [];
     let timedOut = false;
     let settled = false;
-    let killTimer: NodeJS.Timeout | undefined;
+    let stopping: Promise<void> | undefined;
+
+    const stop = () => {
+      stopping ??= stopProcessGroup(child, { steps });
+    };
 
     const cleanup = () => {
       clearTimeout(timer);
-      if (killTimer) {
-        clearTimeout(killTimer);
-      }
       options.signal?.removeEventListener("abort", onAbort);
     };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+      stop();
     }, timeoutMs);
 
     const onAbort = () => {
-      child.kill("SIGTERM");
+      stop();
     };
     if (options.signal?.aborted) {
-      child.kill("SIGTERM");
+      stop();
     } else {
       options.signal?.addEventListener("abort", onAbort, { once: true });
     }
@@ -123,6 +139,13 @@ export async function launchHarness(
       }
       settled = true;
       cleanup();
+      // No descendant may outlive the worker: finish a running stop sequence, else
+      // kill what is left of the group.
+      if (stopping) {
+        await stopping;
+      } else if (usesProcessGroups && child.pid !== undefined) {
+        signalGroup(child.pid, "SIGKILL");
+      }
       const { text: redacted, count: redactions } = redactWorkerOutput(chunks.join(""), command.env);
       try {
         await writeFile(options.logPath, redacted, "utf8");

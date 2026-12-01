@@ -8,6 +8,7 @@ import {
   type Tier1Check,
 } from "../adapters/detector.js";
 import { redactSecretsCounted } from "../guards/circuit-breaker.js";
+import { signalGroup, trackGroup, untrackGroup, usesProcessGroups } from "../harnesses/process-group.js";
 import { extractFailures } from "./extractor.js";
 
 export interface CommandResult {
@@ -80,31 +81,6 @@ function hashFailure(raw: string, cwd: string): string {
     .replace(/\b\d+ms\b/g, "<MS>")
     .trim();
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
-}
-
-const usesProcessGroups = process.platform !== "win32";
-const activeGroups = new Set<number>();
-
-function killGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // ESRCH (group already gone) and every other error are ignored.
-  }
-}
-
-function killActiveGroupsOnExit(): void {
-  for (const pid of activeGroups) killGroup(pid, "SIGKILL");
-}
-
-function trackGroup(pid: number): void {
-  if (activeGroups.size === 0) process.on("exit", killActiveGroupsOnExit);
-  activeGroups.add(pid);
-}
-
-function untrackGroup(pid: number): void {
-  if (!activeGroups.delete(pid)) return;
-  if (activeGroups.size === 0) process.removeListener("exit", killActiveGroupsOnExit);
 }
 
 export interface RunTier1CheckOptions {
@@ -223,7 +199,7 @@ function runOnce(
     if (groupPid !== undefined) trackGroup(groupPid);
 
     const kill = (signal: NodeJS.Signals) => {
-      if (groupPid !== undefined) killGroup(groupPid, signal);
+      if (groupPid !== undefined) signalGroup(groupPid, signal);
       else child.kill(signal);
     };
 
@@ -246,7 +222,7 @@ function runOnce(
       exited = true;
       clearTimeout(timer);
       clearTimeout(graceTimer);
-      if (groupPid !== undefined) killGroup(groupPid, "SIGKILL");
+      if (groupPid !== undefined) signalGroup(groupPid, "SIGKILL");
     });
 
     child.stdout.on("data", (d) => chunks.push(d.toString()));
@@ -256,7 +232,7 @@ function runOnce(
       clearTimeout(timer);
       if (groupPid !== undefined) clearTimeout(graceTimer);
       if (groupPid !== undefined) {
-        killGroup(groupPid, "SIGKILL");
+        signalGroup(groupPid, "SIGKILL");
         untrackGroup(groupPid);
       }
       // Strip ANSI first: redaction, the log, excerpts, and the failure hash all see plain text.

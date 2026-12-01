@@ -175,6 +175,22 @@ describe("doctor", () => {
     expect(timedOut.checks[0]?.detail).toContain("200 ms");
   }, 20_000);
 
+  it("escalates a codex probe that ignores SIGINT and SIGTERM to SIGKILL", async () => {
+    const s = await setup();
+    const pidFile = join(s.dir, "codex.pid");
+    await writeScript(
+      join(s.bin, "codex"),
+      [`trap '' INT TERM`, `echo $$ > "${pidFile}"`, "while true; do sleep 0.1; done"].join("\n")
+    );
+    const started = Date.now();
+    const result = await runDoctor({}, s.env, { timeoutMs: 300, killGraceMs: 100, termGraceMs: 100 });
+    expect(verdicts(result)["codex-oauth"]).toBe("error");
+    expect(result.checks.find((check) => check.id === "codex-oauth")?.detail).toContain("300 ms");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    const pid = Number((await readFile(pidFile, "utf8")).trim());
+    expect(() => process.kill(pid, 0)).toThrow();
+  }, 20_000);
+
   it("skips checks whose binary is missing", async () => {
     const s = await setup();
     const result = await runDoctor({}, s.env);

@@ -9,6 +9,15 @@ import { CLAUDE_ENV_STRIP } from "../harnesses/claude.js";
 import { CODEX_ENV_STRIP } from "../harnesses/codex.js";
 import { buildSpawnEnv } from "../harnesses/launch.js";
 import { PI_CACHE_EXTENSION, piAgentDir, resolvePiCacheExtension } from "../harnesses/pi.js";
+import {
+  DEFAULT_INT_GRACE_MS,
+  DEFAULT_TERM_GRACE_MS,
+  defaultStopSteps,
+  signalGroup,
+  spawnInGroup,
+  stopProcessGroup,
+  usesProcessGroups,
+} from "../harnesses/process-group.js";
 import type { HarnessCommand } from "../harnesses/types.js";
 
 export const doctorVerdicts = ["pass", "fail", "blocked", "skipped", "error"] as const;
@@ -41,10 +50,12 @@ export interface DoctorOptions {
   timeoutMs?: number;
   /** Wait after SIGINT before SIGTERM. Default 3 s. */
   killGraceMs?: number;
+  /** Wait after SIGTERM before SIGKILL (codex probe). Default 5 s. */
+  termGraceMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
-const DEFAULT_KILL_GRACE_MS = 3_000;
+const DEFAULT_KILL_GRACE_MS = DEFAULT_INT_GRACE_MS;
 const CLAUDE_PROBE_ARGS = ["-p", "ok", "--output-format", "stream-json", "--verbose", "--max-turns", "1"];
 
 function errorMessage(error: unknown): string {
@@ -204,31 +215,39 @@ async function checkClaude(env: NodeJS.ProcessEnv, offline: boolean, options: Do
   }
 }
 
-/** Run a command to completion with a timeout. Output is stdout plus stderr. */
+/**
+ * Run a command to completion with a timeout. Output is stdout plus stderr. On timeout,
+ * stop the process group: SIGINT, wait `killGraceMs`, SIGTERM, wait `termGraceMs`, SIGKILL.
+ */
 function runToCompletion(
   command: HarnessCommand,
   env: NodeJS.ProcessEnv,
-  timeoutMs: number
+  timeoutMs: number,
+  killGraceMs: number,
+  termGraceMs: number
 ): Promise<{ code: number | null; output: string; timedOut: boolean; error?: string }> {
   return new Promise((resolvePromise) => {
-    const child = spawn(command.cmd, command.args, {
+    const child = spawnInGroup(command.cmd, command.args, {
       env: buildSpawnEnv(command, env),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
     let timedOut = false;
     let error: string | undefined;
+    let stopping: Promise<void> | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
+      stopping = stopProcessGroup(child, { steps: defaultStopSteps(killGraceMs, termGraceMs) });
     }, timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => (output += chunk.toString()));
     child.stderr?.on("data", (chunk: Buffer) => (output += chunk.toString()));
     child.on("error", (spawnError) => {
       error = errorMessage(spawnError);
     });
-    child.on("close", (code) => {
+    child.on("close", async (code) => {
       clearTimeout(timer);
+      if (stopping) await stopping;
+      else if (usesProcessGroups && child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
       resolvePromise({ code, output, timedOut, ...(error !== undefined ? { error } : {}) });
     });
   });
@@ -244,7 +263,9 @@ async function checkCodex(env: NodeJS.ProcessEnv, offline: boolean, options: Doc
   const result = await runToCompletion(
     { cmd: bin, args: ["login", "status"], envStrip: [...CODEX_ENV_STRIP] },
     env,
-    timeoutMs
+    timeoutMs,
+    options.killGraceMs ?? DEFAULT_KILL_GRACE_MS,
+    options.termGraceMs ?? DEFAULT_TERM_GRACE_MS
   );
   if (result.error !== undefined) {
     return { id, verdict: "error", detail: `Failed to spawn ${bin}: ${result.error}` };

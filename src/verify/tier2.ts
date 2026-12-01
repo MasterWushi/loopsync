@@ -4,6 +4,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Tier2Config } from "../adapters/detector.js";
 import { redactSecrets } from "../guards/circuit-breaker.js";
+import { stopProcessGroup } from "../harnesses/process-group.js";
 import { logsDir, runDirectory, type Tier2Receipt } from "../state/store.js";
 
 export type Tier2Result = Tier2Receipt;
@@ -155,10 +156,6 @@ function routeSlug(route: string): string {
   return slug || "root";
 }
 
-function isEsrch(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === "ESRCH";
-}
-
 function defaultRunPlaywright(
   binary: string,
   args: string[],
@@ -197,27 +194,14 @@ async function terminateProcessGroup(
   child: ChildProcess,
   sleep: (ms: number) => Promise<void>
 ): Promise<void> {
-  const pid = child.pid;
-  if (!pid) {
-    return;
-  }
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch (error) {
-    if (!isEsrch(error)) {
-      throw error;
-    }
-  }
-  await sleep(TEARDOWN_GRACE_MS);
   // Always signal the whole group: the shell can exit on SIGTERM while a grandchild
   // dev server survives. ESRCH means the group is already gone.
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch (error) {
-    if (!isEsrch(error)) {
-      throw error;
-    }
-  }
+  await stopProcessGroup(child, {
+    steps: [{ signal: "SIGTERM", graceMs: TEARDOWN_GRACE_MS }],
+    destroyStdio: false,
+    wait: (ms) => sleep(ms),
+    strict: true,
+  });
 }
 
 async function waitForReady(

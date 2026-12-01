@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launchHarness } from "../src/harnesses/launch.js";
@@ -118,4 +118,63 @@ describe("launchHarness worker environment", () => {
       expect(text).toContain("tok=[REDACTED:telemetry-token]");
     }
   });
+});
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.skipIf(process.platform === "win32")("launchHarness process-group reaper", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await makeTempDir("loopsync-launch-reap-");
+  });
+
+  afterEach(async () => {
+    await removeTempDir(dir);
+  });
+
+  it("leaves zero orphans when a grandchild ignores SIGINT and SIGTERM", async () => {
+    const childPidFile = join(dir, "child.pid");
+    const grandchildPidFile = join(dir, "grandchild.pid");
+    const grandchild = join(dir, "grandchild.sh");
+    const worker = join(dir, "worker.sh");
+    await writeFile(
+      grandchild,
+      `#!/bin/sh\ntrap '' INT TERM\necho $$ > "${grandchildPidFile}"\nwhile true; do sleep 0.1; done\n`,
+      "utf8"
+    );
+    await writeFile(
+      worker,
+      `#!/bin/sh\necho $$ > "${childPidFile}"\n/bin/sh "${grandchild}" &\nwait\n`,
+      "utf8"
+    );
+    await chmod(worker, 0o755);
+
+    const started = Date.now();
+    const result = await launchHarness(
+      { cmd: "/bin/sh", args: [worker] },
+      { cwd: dir, prompt: "", mode: "work", timeoutSec: 1, mcpConfigDir: dir, logPath: join(dir, "worker.log") },
+      { intGraceMs: 200, termGraceMs: 200 }
+    );
+
+    expect(result.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(8_000);
+    const childPid = Number((await readFile(childPidFile, "utf8")).trim());
+    const grandchildPid = Number((await readFile(grandchildPidFile, "utf8")).trim());
+    expect(childPid).toBeGreaterThan(0);
+    expect(grandchildPid).toBeGreaterThan(0);
+    // A SIGKILLed orphan can stay a zombie for a moment until init reaps it.
+    for (let i = 0; i < 40 && (isAlive(childPid) || isAlive(grandchildPid)); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(isAlive(childPid)).toBe(false);
+    expect(isAlive(grandchildPid)).toBe(false);
+  }, 15_000);
 });
