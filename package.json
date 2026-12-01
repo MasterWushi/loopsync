@@ -2,6 +2,9 @@
   "name": "loopsync",
   "version": "0.3.3",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "bin": {
     "loopsync": "./dist/bin/loopsync.js",
     "loopsync-mcp": "./dist/bin/loopsync-mcp.js"
