@@ -238,6 +238,28 @@ describe("wave action", () => {
     expect(result.action).toBe("advanced");
   });
 
+  it("reports the RAM-scheduled effective worker count", async () => {
+    const fixture = await setupRun(root, {
+      tasks: [
+        { id: "T1", title: "First" },
+        { id: "T2", title: "Second" },
+      ],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const waits: number[] = [];
+    const result = await executeWave(
+      waveInputSchema.parse({ runId: RUN_ID, harness: "claude", maxWorkers: 4, dryRun: false }),
+      { repoRoot: fixture.repo },
+      { staggerMs: 0, delay: async (ms) => void waits.push(ms), freeMem: () => 2 * 1024 ** 3 }
+    );
+
+    expect(result.effectiveWorkers).toBe(1);
+    expect(result.passed).toBe(true);
+    // One worker at a time: T2 starts only after T1 finishes, still after one stagger delay.
+    expect(waits).toEqual([0]);
+  });
+
   it("starts worker 1 immediately and workers 2..N at stagger intervals", async () => {
     vi.useFakeTimers();
     try {

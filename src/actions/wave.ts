@@ -28,6 +28,7 @@ import {
   redactSecretsCounted,
 } from "../guards/circuit-breaker.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
+import { effectiveWorkerCount, type FreeMemReader } from "../scheduler/ram.js";
 import { workerVerifyRule } from "../harnesses/mcp.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
 import type { HarnessCommand, HarnessResult } from "../harnesses/types.js";
@@ -101,6 +102,8 @@ export interface WaveResult {
   wave: number | null;
   harness: HarnessName;
   dryRun: boolean;
+  /** Workers run in parallel after the RAM scheduler clamps `maxWorkers`. */
+  effectiveWorkers: number;
   candidate: { worktreePath: string; branch: string; baseSha: string };
   plan: WavePlanEntry[];
   tasks: WaveTaskOutcome[];
@@ -119,6 +122,8 @@ export interface WaveDeps {
   delay: (ms: number) => Promise<void>;
   /** Telemetry receiver factory; tests replace it to simulate a bind failure. */
   startTelemetryReceiver?: typeof startTelemetryReceiver;
+  /** Free host RAM reader for the RAM scheduler. Defaults to `os.freemem`. */
+  freeMem?: FreeMemReader;
 }
 
 /** Claude worker telemetry for one wave; present only for harness claude with telemetry on. */
@@ -1142,10 +1147,12 @@ export async function executeWave(
   const claudeTelemetryOn = input.harness === "claude" && config.telemetry?.enabled !== false;
   const telemetryContent = config.telemetry?.content === true;
 
+  const effectiveWorkers = effectiveWorkerCount(input.harness, input.maxWorkers, deps.freeMem);
   const baseResult = {
     runId,
     harness: input.harness,
     dryRun: input.dryRun,
+    effectiveWorkers,
     candidate: { worktreePath: candidatePath, branch: candidateBranch, baseSha: preWaveSha },
   };
 
@@ -1358,6 +1365,7 @@ export async function executeWave(
     taskCount: runnable.length,
     attempts: Object.fromEntries(runnable.map((task) => [task.id, task.attempts + 1])),
     maxWorkers: input.maxWorkers,
+    effectiveWorkers,
   });
   const taskTelemetry = (task: Task): TelemetryContext =>
     childTelemetryContext(waveTelemetry, { taskId: task.id, attempt: task.attempts + 1 });
@@ -1465,7 +1473,7 @@ export async function executeWave(
       }
     }
 
-    const launched = await runWorkers(launchEntries, effectiveDeps, input.maxWorkers, (entry) =>
+    const launched = await runWorkers(launchEntries, effectiveDeps, effectiveWorkers, (entry) =>
       launchWorker(entry, {
         repoRoot,
         harness: input.harness,
