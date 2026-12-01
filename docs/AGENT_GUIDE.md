@@ -94,6 +94,13 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   `lastSeen`. Repos with `telemetry.enabled: false` are skipped. It never throws; a corrupt file
   is replaced with a fresh registry. Tests get a temp `LOOPSYNC_HOME` from
   `test/setup/loopsync-home.ts`.
+- Role config (`src/config/roles.ts`, MASTER_SPEC Section 4): `resolveRoles` merges, highest
+  first, a CLI override, repo `loopsync.json` `roles`, the active profile in
+  `<loopsync home>/profiles.json` (`{active, profiles: {<name>: {roles}}}`),
+  `<loopsync home>/config.json` (`{roles}`), and built-in defaults. A layer replaces only the
+  fields it sets. `<loopsync home>/models.json` is an optional model catalog. The `profile`
+  (`list`, `use <name>`) and `config` (`get <key>`, `set <key> <value>`, dotted keys) actions
+  write these files atomically and only under the loopsync home.
 - An open MCP server keeps the old loopsync version after `update` until its session restarts.
 - `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
   `.claude/skills/`; commit them so worktree workers can load them.

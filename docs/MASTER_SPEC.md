@@ -52,6 +52,8 @@ Every harness adapter must enforce these exact runtime guardrails:
 
 ## 4. Hot-Swappable 4-Layer Configuration System
 
+> Repo note: `~/.loopsync/` in this spec means the loopsync home `updateHome(env)` (`$LOOPSYNC_HOME`, default `~/.local/share/loopsync`); the resolver is `src/config/roles.ts`.
+
 Resolve every role (`orchestrator`, `builder`, `reviewer`, `explore`, `deslop`) in strict precedence order (highest wins):
 
 1. **CLI One-Off Override:** `loopsync wave --role builder=pi:glm-5.3 --role reviewer=claude:claude-opus-5-5`

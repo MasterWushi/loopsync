@@ -37,6 +37,14 @@ function normalizeKey(raw: string): string {
   return KEY_ALIASES[camel] ?? camel;
 }
 
+/** Commands that take positional words, and the input fields those words fill in order. */
+const POSITIONAL_FIELDS: Record<string, readonly string[]> = {
+  loops: ["op", "name"],
+  task: ["op"],
+  profile: ["op", "name"],
+  config: ["op", "key", "value"],
+};
+
 function parseArgv(argv: string[]): ParsedCli {
   const parsed: ParsedCli = { command: null, input: {}, json: false, help: false, version: false };
   const positionals: string[] = [];
@@ -89,11 +97,22 @@ function parseArgv(argv: string[]): ParsedCli {
     positionals.push(arg);
   }
 
-  // `loops` and `task` take a mandatory sub-verb: `loops list`, `loops run <name>`,
-  // or `task list`.
+  // `loops`, `task`, `profile`, and `config` take a mandatory sub-verb: `loops list`,
+  // `loops run <name>`, `task list`, `profile use <name>`, or `config set <key> <value>`.
   if (positionals.length > 0) {
-    if (parsed.command !== "loops" && parsed.command !== "task") {
+    const fields = POSITIONAL_FIELDS[parsed.command ?? ""];
+    if (fields === undefined) {
       throw new Error(`Unexpected argument: ${positionals[0]}`);
+    }
+    if (parsed.command === "profile" || parsed.command === "config") {
+      for (const positional of positionals) {
+        const field = fields.find((candidate) => parsed.input[candidate] === undefined);
+        if (field === undefined) {
+          throw new Error(`Unexpected argument: ${positional}`);
+        }
+        parsed.input[field] = positional;
+      }
+      return parsed;
     }
     for (const positional of positionals) {
       if (parsed.input.op === undefined) {
@@ -196,6 +215,18 @@ const SUBCOMMAND_USAGE: Record<string, string[]> = {
     "       loopsync task set --run-id <id> --id T1 [--title <t>] [--wave N] [--depends-on T1,T2] [--owned-paths a,b]",
     "       loopsync task retry --run-id <id> --id T1",
     "       loopsync task budget --run-id <id> [--max-run-usd N] [--max-turns-per-task N] [--max-task-wall-clock-sec N] [--max-run-wall-clock-sec N]",
+  ],
+  profile: [
+    "loopsync profile — List role profiles or switch the active one.",
+    "",
+    "Usage: loopsync profile list",
+    "       loopsync profile use <name>",
+  ],
+  config: [
+    "loopsync config — Get or set a dotted key in the global loopsync config.json.",
+    "",
+    "Usage: loopsync config get <key>",
+    "       loopsync config set <key> <value>   (e.g. config set roles.builder.model deepseek-v5-flash)",
   ],
 };
 

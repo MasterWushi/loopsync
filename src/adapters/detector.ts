@@ -2,6 +2,7 @@ import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { rolesOverrideSchema } from "../config/roles.js";
 
 export const tier1CheckSchema = z.object({
   id: z.string().min(1),
@@ -259,6 +260,8 @@ export const loopsyncConfigSchema = z.object({
       toolOutputMaxChars: z.number().int().positive().default(4000),
     })
     .default({}),
+  /** Optional repo-level role overrides (MASTER_SPEC Section 4, layer 2). */
+  roles: rolesOverrideSchema.optional(),
 });
 
 export type LoopsyncConfig = z.infer<typeof loopsyncConfigSchema>;
