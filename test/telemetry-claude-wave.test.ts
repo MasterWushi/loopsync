@@ -105,8 +105,8 @@ writeFileSync(cwd + ".argv.json", JSON.stringify(args));
 writeFileSync(cwd + ".env.json", JSON.stringify(process.env));
 const transcript = process.env.FAKE_TRANSCRIPT;
 const index = args.indexOf("--settings");
-if (index >= 0) {
-  const settings = JSON.parse(readFileSync(args[index + 1], "utf8"));
+const settings = index >= 0 ? JSON.parse(readFileSync(args[index + 1], "utf8")) : {};
+if (settings.hooks) {
   const url = settings.hooks.SessionStart[0].hooks[0].url;
   const headers = { "content-type": "application/json", "x-loopsync-token": process.env.LOOPSYNC_TELEMETRY_TOKEN };
   const hook = async (body) => {
@@ -204,13 +204,21 @@ describe("Claude worker telemetry in wave", () => {
     const args = JSON.parse(await readFile(`${workerPath}.argv.json`, "utf8")) as string[];
     const env = JSON.parse(await readFile(`${workerPath}.env.json`, "utf8")) as Record<string, string>;
     const settingsPath = join(runDirectory(repo, RUN_ID), "telemetry", "T1-a1.settings.json");
-    expect(args[args.indexOf("--settings") + 1]).toBe(settingsPath);
+    // The isolated worker gets one per-worker settings file with the telemetry hooks merged in.
+    const workerSettingsPath = join(runDirectory(repo, RUN_ID), "mcp", "T1", "claude-worker-settings.json");
+    expect(args[args.indexOf("--settings") + 1]).toBe(workerSettingsPath);
     expect(args).not.toContain("--bare");
     expect((await stat(settingsPath)).mode & 0o777).toBe(0o600);
+    expect((await stat(workerSettingsPath)).mode & 0o777).toBe(0o600);
+    const workerSettings = JSON.parse(await readFile(workerSettingsPath, "utf8"));
+    // Telemetry hooks present: keep hooks enabled (user hooks are excluded by --setting-sources "").
+    expect(workerSettings).toMatchObject({ disableAllHooks: false, autoMemoryEnabled: false });
+    expect(workerSettings.hooks).toEqual(JSON.parse(await readFile(settingsPath, "utf8")).hooks);
     const token = env.LOOPSYNC_TELEMETRY_TOKEN;
     expect(token).toMatch(/^[0-9a-f]{16,}$/);
     expect(args.join(" ")).not.toContain(token);
     expect(await readFile(settingsPath, "utf8")).not.toContain(token);
+    expect(await readFile(workerSettingsPath, "utf8")).not.toContain(token);
     expect(env).toMatchObject({
       CLAUDE_CODE_ENABLE_TELEMETRY: "1",
       OTEL_METRICS_EXPORTER: "otlp",
@@ -328,7 +336,9 @@ describe("Claude worker telemetry in wave", () => {
     const workerPath = join(repo, ".loopsync", "worktrees", `${RUN_ID}--T1`);
     const args = JSON.parse(await readFile(`${workerPath}.argv.json`, "utf8")) as string[];
     const env = JSON.parse(await readFile(`${workerPath}.env.json`, "utf8")) as Record<string, string>;
-    expect(args).not.toContain("--settings");
+    // Only the isolation settings: no telemetry hooks, so all hooks are disabled.
+    const settings = JSON.parse(await readFile(args[args.indexOf("--settings") + 1] ?? "", "utf8"));
+    expect(settings).toEqual({ disableAllHooks: true, autoMemoryEnabled: false });
     expect(env.CLAUDE_CODE_ENABLE_TELEMETRY).toBeUndefined();
     expect(env.LOOPSYNC_TELEMETRY_TOKEN).toBeUndefined();
     const events = await readStream(repo, "events");
@@ -345,7 +355,9 @@ describe("Claude worker telemetry in wave", () => {
     const workerPath = join(repo, ".loopsync", "worktrees", `${RUN_ID}--T1`);
     const args = JSON.parse(await readFile(`${workerPath}.argv.json`, "utf8")) as string[];
     const env = JSON.parse(await readFile(`${workerPath}.env.json`, "utf8")) as Record<string, string>;
-    expect(args).not.toContain("--settings");
+    // Only the isolation settings: no telemetry hooks, so all hooks are disabled.
+    const settings = JSON.parse(await readFile(args[args.indexOf("--settings") + 1] ?? "", "utf8"));
+    expect(settings).toEqual({ disableAllHooks: true, autoMemoryEnabled: false });
     expect(env.CLAUDE_CODE_ENABLE_TELEMETRY).toBeUndefined();
     await expect(stat(telemetryDirectory(repo, RUN_ID))).rejects.toThrow();
   });
@@ -354,7 +366,7 @@ describe("Claude worker telemetry in wave", () => {
     const repo = await setupRun(root, {});
     const result = await runWave(repo, NO_WAIT, true);
     const argv = result.plan[0]?.argv;
-    const settingsPath = join(runDirectory(repo, RUN_ID), "telemetry", "T1-a1.settings.json");
+    const settingsPath = join(runDirectory(repo, RUN_ID), "mcp", "T1", "claude-worker-settings.json");
     expect(argv?.args[argv.args.indexOf("--settings") + 1]).toBe(settingsPath);
     expect(JSON.stringify(result)).not.toMatch(/LOOPSYNC_TELEMETRY_TOKEN|x-loopsync-token/);
   });

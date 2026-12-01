@@ -1,6 +1,8 @@
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeClaudeWorkerSettings } from "../telemetry/claude-config.js";
+import { CLAUDE_CAPABILITIES } from "./capabilities.js";
 import { launchHarness } from "./launch.js";
 import { defaultMcpServerCommand } from "./mcp.js";
 import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
@@ -18,9 +20,18 @@ export interface ClaudeLaunchOptions {
   extraAllowedTools?: readonly string[];
   /** Model id for `--model`; absent leaves the Claude Code default. */
   model?: string;
-  /** Extra settings file (telemetry hooks) passed as `--settings`. */
+  /** Settings file passed as `--settings` (the per-worker file, or telemetry hooks). */
   settingsPath?: string;
 }
+
+/** API key variables removed from every Claude child: loopsync is OAuth-only. */
+export const CLAUDE_ENV_STRIP = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
+
+/** Env for an isolated Claude worker: no claude.ai MCP connectors, no auto-memory. */
+export const CLAUDE_ISOLATION_ENV: Readonly<Record<string, string>> = {
+  ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+};
 
 export interface ClaudeMcpConfigOptions {
   mcpCommand?: string;
@@ -90,13 +101,16 @@ export async function writeClaudeMcpConfig(
 /**
  * Exact argv for `claude -p ...`; exported so tests never need to spawn Claude.
  *
- * Isolation from the user's personal Claude Code settings (verified with Claude Code 2.1.332).
+ * Isolation from the user's personal Claude Code settings (docs/MASTER_SPEC.md Section 3).
  *
  * Can isolate:
- * - `--setting-sources project,local` skips the user settings source, so the user's
+ * - `--setting-sources ""` skips the user, project, and local settings sources, so the user's
  *   `~/.claude/settings.json`, MCP servers, hooks, custom output style, and `~/.claude/CLAUDE.md`
  *   are not loaded.
  * - `--strict-mcp-config` makes only the servers in `--mcp-config` (the loopsync server) load.
+ * - The per-worker `--settings` file sets `autoMemoryEnabled: false`, and `disableAllHooks: true`
+ *   unless it carries loopsync's telemetry hooks; the harness env sets
+ *   `ENABLE_CLAUDEAI_MCP_SERVERS=false` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`.
  *
  * Cannot isolate: managed/policy settings and plugins still appear.
  *
@@ -114,7 +128,7 @@ export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
     options.prompt,
     "--mcp-config",
     options.mcpConfigPath,
-    ...(isolate ? ["--setting-sources", "project,local", "--strict-mcp-config"] : []),
+    ...(isolate ? ["--setting-sources", "", "--strict-mcp-config"] : []),
     ...(options.settingsPath ? ["--settings", options.settingsPath] : []),
     "--permission-mode",
     options.permissionMode ?? "dontAsk",
@@ -135,7 +149,21 @@ export function claudeMcpConfigPath(mcpConfigDir: string): string {
   return join(mcpConfigDir, "loopsync-mcp.json");
 }
 
+/** Where the harness writes the per-worker isolation settings (merged with telemetry hooks). */
+export function claudeWorkerSettingsPath(mcpConfigDir: string): string {
+  return join(mcpConfigDir, "claude-worker-settings.json");
+}
+
 export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCommand {
+  const isolate = options.inheritUserSettings !== true;
+  // Isolated workers get one per-worker settings file that also holds the telemetry hooks.
+  const settingsPath = isolate
+    ? claudeWorkerSettingsPath(options.mcpConfigDir)
+    : options.telemetrySettingsPath;
+  const env: Record<string, string> = {
+    ...(isolate ? CLAUDE_ISOLATION_ENV : {}),
+    ...(options.telemetryEnv ?? {}),
+  };
   return {
     cmd: process.env.LOOPSYNC_CLAUDE_BIN || "claude",
     args: buildClaudeArgv({
@@ -146,7 +174,7 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
       maxBudgetUsd: options.maxBudgetUsd,
       permissionMode: options.mode === "plan" ? "plan" : "dontAsk",
       inheritUserSettings: options.inheritUserSettings,
-      ...(options.telemetrySettingsPath ? { settingsPath: options.telemetrySettingsPath } : {}),
+      ...(settingsPath ? { settingsPath } : {}),
       ...(options.model ? { model: options.model } : {}),
       ...(options.mode === "plan"
         ? {}
@@ -156,15 +184,24 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
           }),
     }),
     // Telemetry env carries the receiver token: env only, never argv.
-    ...(options.telemetryEnv ? { env: { ...options.telemetryEnv } } : {}),
+    ...(Object.keys(env).length > 0 ? { env } : {}),
+    envStrip: [...CLAUDE_ENV_STRIP],
+    stdin: "ignore",
   };
 }
 
 export const claudeHarness: Harness = {
   name: "claude",
+  capabilities: CLAUDE_CAPABILITIES,
   buildArgv: buildClaudeHarnessArgv,
   async launch(options) {
     await mkdir(options.mcpConfigDir, { recursive: true });
+    if (options.inheritUserSettings !== true) {
+      await writeClaudeWorkerSettings(
+        claudeWorkerSettingsPath(options.mcpConfigDir),
+        options.telemetrySettingsPath
+      );
+    }
     await writeClaudeMcpConfig({
       directory: options.mcpConfigDir,
       ...(options.extraMcpServers ? { extraServers: options.extraMcpServers } : {}),

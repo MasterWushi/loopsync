@@ -1,3 +1,4 @@
+import { CODEX_CAPABILITIES } from "./capabilities.js";
 import { launchHarness } from "./launch.js";
 import { codexMcpConfig, convertMcpServers, type McpServerDefinitions } from "./mcp.js";
 import type { Harness, HarnessCommand, HarnessLaunchOptions } from "./types.js";
@@ -57,6 +58,9 @@ function buildCodexSpawn(options: CodexLaunchOptions): {
   };
 }
 
+/** API key variables removed from every Codex child: Codex runs on its ChatGPT OAuth session. */
+export const CODEX_ENV_STRIP = ["OPENAI_API_KEY", "CODEX_API_KEY"] as const;
+
 export function buildCodexHarnessArgv(options: HarnessLaunchOptions): HarnessCommand {
   const spawnConfig = buildCodexSpawn({
     prompt: options.prompt,
@@ -68,11 +72,14 @@ export function buildCodexHarnessArgv(options: HarnessLaunchOptions): HarnessCom
     cmd: process.env.LOOPSYNC_CODEX_BIN || "codex",
     args: spawnConfig.args,
     ...(Object.keys(spawnConfig.env).length > 0 ? { env: spawnConfig.env } : {}),
+    envStrip: [...CODEX_ENV_STRIP],
+    stdin: "ignore",
   };
 }
 
 export const codexHarness: Harness = {
   name: "codex",
+  capabilities: CODEX_CAPABILITIES,
   buildArgv: buildCodexHarnessArgv,
   launch(options) {
     return launchHarness(buildCodexHarnessArgv(options), options);

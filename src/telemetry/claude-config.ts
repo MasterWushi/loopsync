@@ -1,5 +1,50 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+
+/**
+ * Per-worker settings (docs/MASTER_SPEC.md Section 3): `extra` (e.g. telemetry hooks) plus the
+ * isolation keys. `autoMemoryEnabled` is always false. `disableAllHooks` is true only when
+ * `extra` has no hooks: it would also turn off loopsync's own telemetry hooks, and user hooks
+ * are already excluded by `--setting-sources ""`.
+ */
+export function buildClaudeWorkerSettings(
+  extra: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const hooks = extra.hooks;
+  const hasHooks =
+    hooks !== null &&
+    typeof hooks === "object" &&
+    !Array.isArray(hooks) &&
+    Object.keys(hooks).length > 0;
+  return { ...extra, disableAllHooks: !hasHooks, autoMemoryEnabled: false };
+}
+
+/**
+ * Write the per-worker `--settings` file (mode 0600). When `extraSettingsPath` names a
+ * readable JSON object (the telemetry hooks file), its keys are merged in. An unreadable
+ * extra file is skipped so telemetry never blocks a launch.
+ */
+export async function writeClaudeWorkerSettings(
+  path: string,
+  extraSettingsPath?: string
+): Promise<Record<string, unknown>> {
+  let extra: Record<string, unknown> = {};
+  if (extraSettingsPath) {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(extraSettingsPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        extra = parsed as Record<string, unknown>;
+      }
+    } catch {
+      extra = {};
+    }
+  }
+  const settings = buildClaudeWorkerSettings(extra);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+  await chmod(path, 0o600);
+  return settings;
+}
 
 /** Header that carries the per-wave receiver token. */
 export const TELEMETRY_TOKEN_HEADER = "x-loopsync-token";

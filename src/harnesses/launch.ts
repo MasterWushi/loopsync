@@ -40,6 +40,19 @@ export function redactWorkerOutput(
   return { text: redacted.text, count: redacted.count + known };
 }
 
+/** Spawn env: parent env, then `command.env`, then the worker marker, minus `command.envStrip`. */
+export function buildSpawnEnv(
+  command: HarnessCommand,
+  parent: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  // Worker sessions never run an update of their own.
+  const env: NodeJS.ProcessEnv = { ...parent, ...command.env, LOOPSYNC_WORKER: "1" };
+  for (const key of command.envStrip ?? []) {
+    delete env[key];
+  }
+  return env;
+}
+
 /**
  * Spawn a harness with an argv array (never a shell), enforce the timeout with
  * SIGTERM then SIGKILL, spill redacted output to `logPath`, and return a loud excerpt.
@@ -56,9 +69,8 @@ export async function launchHarness(
   return new Promise<HarnessResult>((resolve, reject) => {
     const child = spawn(command.cmd, command.args, {
       cwd: options.cwd,
-      // Worker sessions never run an update of their own.
-      env: { ...process.env, ...command.env, LOOPSYNC_WORKER: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
+      env: buildSpawnEnv(command),
+      stdio: [command.stdin ?? "ignore", "pipe", "pipe"],
     });
     const chunks: string[] = [];
     const stdoutChunks: string[] = [];

@@ -53,7 +53,7 @@ describe("harness launchers", () => {
       "--mcp-config",
       "/tmp/loopsync-mcp.json",
       "--setting-sources",
-      "project,local",
+      "",
       "--strict-mcp-config",
       "--permission-mode",
       "dontAsk",
@@ -221,12 +221,14 @@ describe("harness launchers", () => {
       "run",
       "--format",
       "json",
+      "--auto",
       "do it",
     ]);
     expect(buildOpencodeArgv({ prompt: "plan it", mode: "plan", model: "openai/gpt" })).toEqual([
       "run",
       "--format",
       "json",
+      "--auto",
       "--model",
       "openai/gpt",
       "plan it",
@@ -263,6 +265,10 @@ describe("harness launchers", () => {
           enabled: true,
         },
       },
+      permissions: [
+        { action: "shell", resource: "git push *", effect: "deny" },
+        { action: "shell", resource: "rm *", effect: "deny" },
+      ],
     });
   });
 
@@ -345,7 +351,7 @@ describe("harness isolation from user settings", () => {
     expect(args).toContain("--strict-mcp-config");
     const sourceIndex = args.indexOf("--setting-sources");
     expect(sourceIndex).toBeGreaterThanOrEqual(0);
-    expect(args[sourceIndex + 1]).toBe("project,local");
+    expect(args[sourceIndex + 1]).toBe("");
   });
 
   it("keeps the legacy Claude Code argv when inheritUserSettings is true", () => {
@@ -386,19 +392,26 @@ describe("harness isolation from user settings", () => {
       });
       const index = command.args.indexOf("--settings");
       expect(index).toBeGreaterThanOrEqual(0);
-      expect(command.args[index + 1]).toBe(settingsPath);
+      // Isolated workers get one per-worker file that merges in the telemetry hooks.
+      expect(command.args[index + 1]).toBe(
+        inheritUserSettings ? settingsPath : "/tmp/mcp/claude-worker-settings.json"
+      );
+      expect(command.args.filter((arg) => arg === "--settings")).toHaveLength(1);
       expect(command.args).not.toContain("--bare");
       expect(command.args.includes("--setting-sources")).toBe(!inheritUserSettings);
       expect(command.args.join(" ")).not.toContain(token);
       expect(command.env).toEqual({
+        ...(inheritUserSettings
+          ? {}
+          : { ENABLE_CLAUDEAI_MCP_SERVERS: "false", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }),
         LOOPSYNC_TELEMETRY_TOKEN: token,
         CLAUDE_CODE_ENABLE_TELEMETRY: "1",
       });
     });
   }
 
-  it("adds no --settings and no env without telemetry options", () => {
-    const command = getHarness("claude").buildArgv(base);
+  it("adds no --settings and no env without telemetry options when inheriting user settings", () => {
+    const command = getHarness("claude").buildArgv({ ...base, inheritUserSettings: true });
     expect(command.args).not.toContain("--settings");
     expect(command.env).toBeUndefined();
   });
@@ -456,7 +469,7 @@ describe("harness isolation from user settings", () => {
 
   it("isolates OpenCode with an env var and keeps the MCP config either way", () => {
     const isolated = getHarness("opencode").buildArgv(base);
-    expect(isolated.args).toEqual(["run", "--format", "json", "p"]);
+    expect(isolated.args).toEqual(["run", "--format", "json", "--auto", "p"]);
     expect(isolated.env?.OPENCODE_DISABLE_CLAUDE_CODE).toBe("1");
     expect(isolated.env?.OPENCODE_CONFIG_CONTENT).toContain('"loopsync"');
     const inherited = getHarness("opencode").buildArgv({

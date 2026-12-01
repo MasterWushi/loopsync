@@ -3,6 +3,22 @@ export const harnessNames = ["claude", "codex", "pi", "opencode"] as const;
 
 export type HarnessName = (typeof harnessNames)[number];
 
+/** How a harness authenticates. loopsync only uses subscription/OAuth lanes. */
+export type AuthLane = "oauth_cli" | "uds_proxy_key";
+
+/** OS-level containment a harness can run under. */
+export type SandboxMode = "none" | "native_readonly" | "srt" | "srt_readonly";
+
+/** What a harness CLI supports (docs/MASTER_SPEC.md Section 4). */
+export interface HarnessCapabilities {
+  supportsReasoningEffort: boolean;
+  /** Reasoning effort values the CLI accepts; empty when it has no such setting. */
+  allowedReasoningEfforts: string[];
+  supportsNativeReadOnlySandbox: boolean;
+  supportsJsonSchema: boolean;
+  authLane: AuthLane;
+}
+
 export interface HarnessLaunchOptions {
   cwd: string;
   prompt: string;
@@ -63,10 +79,18 @@ export interface HarnessCommand {
   args: string[];
   /** Extra environment variables merged over the parent process env for this spawn. */
   env?: Record<string, string>;
+  /**
+   * Environment variable names removed from the spawn env after the merge (OAuth-only:
+   * API keys never reach a worker). All other parent variables pass through.
+   */
+  envStrip?: string[];
+  /** Child stdin. Always "ignore", so a CLI never waits on an open pipe. */
+  stdin?: "ignore";
 }
 
 export interface Harness {
   name: HarnessName;
+  capabilities: HarnessCapabilities;
   buildArgv(options: HarnessLaunchOptions): HarnessCommand;
   launch(options: HarnessLaunchOptions): Promise<HarnessResult>;
 }
