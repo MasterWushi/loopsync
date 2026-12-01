@@ -253,6 +253,10 @@ describe("Claude worker telemetry in wave", () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({
       kind: "attempt.metrics",
+      role: "builder",
+      harness: "claude",
+      model: "deepseek-v4.1-flash",
+      provider: "opencode-go",
       taskId: "T1",
       attempt: 1,
       wave: 0,
