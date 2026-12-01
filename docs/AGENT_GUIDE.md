@@ -115,7 +115,17 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   `<loopsync home>/config.json` (`{roles}`), and built-in defaults. A layer replaces only the
   fields it sets. `<loopsync home>/models.json` is an optional model catalog. The `profile`
   (`list`, `use <name>`) and `config` (`get <key>`, `set <key> <value>`, dotted keys) actions
-  write these files atomically and only under the loopsync home.
+  write these files atomically and only under the loopsync home. `wave` resolves the builder
+  role through `resolveRoles`. The repeatable CLI flag is
+  `--role <role>=<harness>:<model>[@<provider>][,fallback=<harness>:<model>[@<provider>]]`.
+  The MCP `wave` tool takes `roles: string[]`. The `wave` `harness` input sets only the builder
+  harness and loses to `--role builder=...`. `harness.model` sets the builder model at the repo
+  layer only when `roles.builder.model` is absent. The default builder is `pi` with
+  `deepseek-v4.1-flash`. A Claude builder model fails the wave before any worker starts; a
+  Claude harness with a non-Claude model is allowed. Before launch, `wave` drops role fields
+  that the resolved adapter does not support (at minimum `reasoningEffort`) and warns once for
+  each field. Each `attempts.jsonl` record has `role`, `harness`, and `model`, and `provider`
+  when set.
 - `doctor` (`src/actions/doctor.ts`, `offline?`) returns `{ok, offline, checks}`; each check has
   `id`, `verdict` (`pass|fail|blocked|skipped|error`), and `detail`. Checks: `claude-oauth`
   (spawns claude with the harness env strip, reads the stream-json `system`/`init` line, then

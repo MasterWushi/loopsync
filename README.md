@@ -26,7 +26,7 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync pr` | Require a passing receipt for `HEAD`, then open a Draft PR |
 | `loopsync clean --run-id <id> [--force]` | Remove the run worktree, run directory, and merged run branch; `--force` discards uncommitted worktree changes and deletes an unmerged branch |
 | `loopsync land --run-id <id> --review '<json>' [--keep]` | Merge a verified, reviewed run into the local base branch by fast-forward; rebases and re-verifies when the base moved; never pushes |
-| `loopsync wave --run-id <id>` | Run one wave: parallel workers in isolated worktrees, integrate, verify the candidate |
+| `loopsync wave --run-id <id> [--role <role>=<harness>:<model>]` | Run one wave: parallel workers in isolated worktrees, integrate, verify the candidate |
 | `loopsync reviews --run-id <id>` | Fetch unresolved PR review threads (GraphQL) |
 | `loopsync ci --run-id <id> [--rerun-infra]` | Fetch failed CI logs; rerun infra failures once |
 | `loopsync receipt [--sha <sha>] [--wave <n>]` | Show a past verification receipt as a Markdown table |
@@ -36,6 +36,17 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync baseline [--ref <base>]` | Record existing Tier 1 failures so `verify` subtracts them |
 | `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
 | `loopsync task list` / `add` / `set` / `retry` / `budget` | List, add, edit, retry, or budget a run's `tasks.json` |
+
+`wave` sets role routing with the repeatable flag
+`--role <role>=<harness>:<model>[@<provider>][,fallback=<harness>:<model>[@<provider>]]`.
+The MCP `wave` tool takes the same values as `roles: string[]`.
+Precedence, highest first: CLI `--role`, repo `loopsync.json` `roles`, active profile, global
+config, and built-in defaults. The default builder is `pi` with `deepseek-v4.1-flash`.
+The `harness` input sets only the builder harness and loses to `--role builder=...`.
+`harness.model` still sets the builder model when repo `roles.builder.model` is absent.
+A Claude builder model stops the wave before any worker starts. A Claude harness with a
+non-Claude model is allowed. `wave` drops unsupported role fields, such as `reasoningEffort`,
+and reports a warning.
 
 `loopsync init` also installs the five bundled agent skills into `.agents/skills/` and mirrors
 them into `.claude/skills/` as relative symlinks (or copies the skill tree when symlinks are

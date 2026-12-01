@@ -27,7 +27,17 @@ contract for how they work. All rules in `INVARIANTS.md` still apply: every new 
 
 ## 2. Wave fan-out (`wave` action)
 
-`loopsync wave --run-id <id> [--harness claude] [--max-workers 4] [--dry-run]` runs **one** wave.
+`loopsync wave --run-id <id> [--role <role>=<harness>:<model>[@<provider>]]... [--harness <name>] [--max-workers 4] [--dry-run]` runs **one** wave.
+
+`--role` is repeatable and also accepts `,fallback=<harness>:<model>[@<provider>]`. The MCP
+`wave` tool takes `roles: string[]`. Role precedence, highest first: CLI `--role`, repo
+`loopsync.json` `roles`, active profile, global config, built-in defaults. The builder role
+defaults to `pi` with `deepseek-v4.1-flash`. The `harness` input sets only the builder harness
+and loses to `--role builder=...`; `harness.model` sets the builder model only when repo
+`roles.builder.model` is absent. A Claude builder model fails before any worker starts, but a
+Claude harness with a non-Claude model is allowed. Unsupported role fields such as
+`reasoningEffort` are dropped with a warning. Attempt telemetry records `role`, `harness`,
+`model`, and `provider` when set.
 
 1. Load `tasks.json`. The wave is the lowest `wave` number with a task not `done`.
    Tasks in that wave must have all `dependsOn` tasks `done`; else fail.
