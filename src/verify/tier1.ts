@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve as resolvePath, sep } from "node:path";
 import {
   DEFAULT_LOOPSYNC_CONFIG,
   type LoopsyncConfig,
@@ -9,6 +9,8 @@ import {
 } from "../adapters/detector.js";
 import { redactSecretsCounted } from "../guards/circuit-breaker.js";
 import { signalGroup, trackGroup, untrackGroup, usesProcessGroups } from "../harnesses/process-group.js";
+import type { FreeMemReader } from "../scheduler/ram.js";
+import { acquireTestLock, type AcquireLockOptions } from "../state/lock.js";
 import { extractFailures } from "./extractor.js";
 
 export interface CommandResult {
@@ -95,6 +97,25 @@ export interface RunTier1CheckOptions {
    * (`verification.tier1Retries`). `check.retries` overrides it. Default 0.
    */
   retries?: number;
+  /** Free-memory reader for the test_lock decision. Defaults to `os.freemem()`. */
+  freeMem?: FreeMemReader;
+  /** The check takes the test lock only when free RAM is below this value. Default 3.0 GB. */
+  testLockThresholdBytes?: number;
+  /**
+   * Repo root that holds `.loopsync/locks/test.lock`. Defaults to the main checkout when `cwd`
+   * is a loopsync worktree (`<root>/.loopsync/worktrees/<id>`), else `cwd`.
+   */
+  lockRoot?: string;
+  /** Wait and stale-lock options for the test lock. */
+  testLock?: AcquireLockOptions;
+}
+
+/** The repo root that owns `cwd`: strips a trailing `.loopsync/worktrees/<id>` path. */
+export function defaultLockRoot(cwd: string): string {
+  const resolved = resolvePath(cwd);
+  const marker = `${sep}.loopsync${sep}worktrees${sep}`;
+  const index = resolved.lastIndexOf(marker);
+  return index > 0 ? resolved.slice(0, index) : resolved;
 }
 
 interface SingleRun {
@@ -116,6 +137,26 @@ export async function runTier1Check(
   options: RunTier1CheckOptions = {}
 ): Promise<CommandResult> {
   await mkdir(logDir, { recursive: true });
+  // Under memory pressure, Tier 1 checks run one at a time across loopsync processes.
+  const lock = await acquireTestLock(options.lockRoot ?? defaultLockRoot(cwd), {
+    ...options.testLock,
+    ...(options.freeMem ? { freeMem: options.freeMem } : {}),
+    ...(options.testLockThresholdBytes !== undefined ? { thresholdBytes: options.testLockThresholdBytes } : {}),
+  });
+  try {
+    return await runChecked(check, cwd, logDir, maxChars, options);
+  } finally {
+    await lock?.release();
+  }
+}
+
+async function runChecked(
+  check: Tier1Check,
+  cwd: string,
+  logDir: string,
+  maxChars: number,
+  options: RunTier1CheckOptions
+): Promise<CommandResult> {
   const retries = Math.max(0, check.retries ?? options.retries ?? 0);
   const stamp = Date.now();
   const attempts: CheckAttempt[] = [];
