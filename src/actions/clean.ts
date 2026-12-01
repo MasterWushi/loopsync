@@ -1,11 +1,11 @@
-import { access, cp, mkdir, rm } from "node:fs/promises";
+import { access, cp, mkdir, readdir, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { actionTelemetryContext, defineAction } from "./define-action.js";
 import { resolveBaseBranch } from "../git/base-branch.js";
 import { gitOutput, isAncestorRef, refExists } from "../git/drift.js";
 import { deleteRunRefs, removeWorktree, runRefPrefix } from "../git/worktree.js";
-import { readRunState, runDirectory, type RunState } from "../state/store.js";
+import { isInPlaceRun, readRunState, runDirectory, type RunState } from "../state/store.js";
 import { emitEvent, telemetrySnapshotDirectory } from "../telemetry/index.js";
 
 /** Run-state entries copied to `.loopsync/telemetry/<runId>/snapshot/`. */
@@ -144,6 +144,118 @@ export async function cleanRun(
     warnings.push(`Run state for ${runId} is missing; cleaning what can be found.`);
   }
 
+  if (state && isInPlaceRun(state)) {
+    // In-place: the candidate is the user's linked worktree. Never remove it or its branch.
+    if (state.worktreePath) {
+      kept.push(`In-place checkout ${state.worktreePath} is the user's worktree; kept it.`);
+    }
+    if (state.branch) {
+      kept.push(`Branch ${state.branch} is the user's branch; kept it.`);
+    }
+    await removeWorkerWorktrees(repoRoot, runId, options.force ?? false, removed, kept, warnings);
+  } else {
+    await removeSiblingCandidate(repoRoot, runId, state, options, removed, kept, warnings);
+  }
+
+  try {
+    const refs = await deleteRunRefs(repoRoot, runId);
+    if (refs.length > 0) {
+      removed.push(`saved worker refs ${runRefPrefix(runId)}* (${refs.length})`);
+    }
+  } catch (error) {
+    warnings.push(
+      `Could not delete saved worker refs ${runRefPrefix(runId)}*: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  const telemetry = await actionTelemetryContext(repoRoot, runId);
+  if (!options.keepRunDirectory && (await pathExists(runDir))) {
+    // Failed runs are the most useful data: copy the run state before it is deleted.
+    await snapshotRunForTelemetry(repoRoot, runId, telemetry.enabled !== false);
+    await rm(runDir, { recursive: true, force: true });
+    removed.push(runDir);
+  }
+  // `.loopsync/telemetry/<runId>/` is outside the run directory and is never removed.
+
+  await emitEvent(telemetry, "clean", {
+    force: options.force ?? false,
+    keptRunDirectory: options.keepRunDirectory ?? false,
+    removed: removed.length,
+    kept: kept.length,
+    warnings: warnings.length,
+  });
+
+  return { runId, removed, kept, warnings };
+}
+
+/**
+ * In-place runs: remove leftover worker worktrees `.loopsync/worktrees/<runId>--<task>` and
+ * their `loopsync/<runId>--<task>` branches. A dirty worker worktree is kept unless `force`.
+ */
+async function removeWorkerWorktrees(
+  repoRoot: string,
+  runId: string,
+  force: boolean,
+  removed: string[],
+  kept: string[],
+  warnings: string[]
+): Promise<void> {
+  const managedRoot = resolve(repoRoot, ".loopsync", "worktrees");
+  let entries: string[];
+  try {
+    entries = await readdir(managedRoot);
+  } catch {
+    entries = [];
+  }
+  const prefix = `${runId}--`;
+  for (const name of entries.filter((entry) => entry.startsWith(prefix)).sort()) {
+    const workerPath = assertInsideLoopsync(repoRoot, join(managedRoot, name));
+    const branch = (await worktreeBranch(workerPath)) ?? `loopsync/${name}`;
+    let dirty = "";
+    try {
+      dirty = (await gitOutput(workerPath, ["status", "--porcelain"])).trim();
+    } catch {
+      // Not a git worktree any more; remove it below.
+    }
+    if (dirty && !force) {
+      kept.push(`Worker worktree ${workerPath} has uncommitted changes; kept it (pass force).`);
+      continue;
+    }
+    try {
+      await removeWorktree(repoRoot, workerPath, true);
+      removed.push(workerPath);
+    } catch (error) {
+      warnings.push(
+        `Could not remove worker worktree ${workerPath}: ` +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
+      continue;
+    }
+    if (branch === `loopsync/${name}` && (await refExists(repoRoot, `refs/heads/${branch}`))) {
+      try {
+        await gitOutput(repoRoot, ["branch", "-D", branch]);
+        removed.push(`branch ${branch}`);
+      } catch (error) {
+        warnings.push(
+          `Could not delete worker branch ${branch}: ` +
+            `${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+  }
+}
+
+/** Sibling runs: remove the candidate worktree and its run branch once merged. */
+async function removeSiblingCandidate(
+  repoRoot: string,
+  runId: string,
+  state: RunState | null,
+  options: CleanOptions,
+  removed: string[],
+  kept: string[],
+  warnings: string[]
+): Promise<void> {
   const worktreePath = assertInsideLoopsync(
     repoRoot,
     state?.worktreePath || join(repoRoot, ".loopsync", "worktrees", runId)
@@ -217,44 +329,14 @@ export async function cleanRun(
   } else {
     kept.push(`Branch ${branch} is not merged into ${baseBranch}; kept it (pass force to delete).`);
   }
-
-  try {
-    const refs = await deleteRunRefs(repoRoot, runId);
-    if (refs.length > 0) {
-      removed.push(`saved worker refs ${runRefPrefix(runId)}* (${refs.length})`);
-    }
-  } catch (error) {
-    warnings.push(
-      `Could not delete saved worker refs ${runRefPrefix(runId)}*: ` +
-        `${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-
-  const telemetry = await actionTelemetryContext(repoRoot, runId);
-  if (!options.keepRunDirectory && (await pathExists(runDir))) {
-    // Failed runs are the most useful data: copy the run state before it is deleted.
-    await snapshotRunForTelemetry(repoRoot, runId, telemetry.enabled !== false);
-    await rm(runDir, { recursive: true, force: true });
-    removed.push(runDir);
-  }
-  // `.loopsync/telemetry/<runId>/` is outside the run directory and is never removed.
-
-  await emitEvent(telemetry, "clean", {
-    force: options.force ?? false,
-    keptRunDirectory: options.keepRunDirectory ?? false,
-    removed: removed.length,
-    kept: kept.length,
-    warnings: warnings.length,
-  });
-
-  return { runId, removed, kept, warnings };
 }
 
 export const cleanAction = defineAction({
   name: "clean",
   description:
     "Remove a run's worktree, run directory, and merged run branch. Refuses a dirty worktree " +
-    "unless force is set, and deletes an unmerged branch only with force.",
+    "unless force is set, and deletes an unmerged branch only with force. In-place runs keep the " +
+    "user's linked worktree and branch.",
   inputSchema: cleanInputSchema,
   async handler(input, ctx): Promise<CleanResult> {
     return cleanRun(ctx.repoRoot, input.runId, { force: input.force });

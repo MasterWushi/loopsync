@@ -47,6 +47,21 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   delete `refs/loopsync/<runId>/*`.
 - `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
+- Run layouts (`state.json` `layout`; missing means `sibling`). `start` takes
+  `layout: "auto" | "in-place" | "sibling"` (default `auto`).
+  - `sibling` (default behavior): `start` creates the candidate worktree
+    `.loopsync/worktrees/<run-id>/` on branch `loopsync/<run-id>`. `land` rebases when the base
+    moved and fast-forwards the local base branch. `clean` removes the candidate worktree and the
+    merged run branch.
+  - `in-place`: for a user's linked worktree (`git worktree add`, for example T3 Code). `auto`
+    picks it only when the repo root is a linked worktree, the tree is clean, and HEAD is a named
+    branch that is not the base branch; explicit `in-place` fails and names the failed condition.
+    The candidate is the linked worktree itself, on its current branch, with `baseSha` = HEAD; no
+    worktree is created. `wave` runs a single runnable task directly in the checkout and uses
+    sibling worker worktrees for more. `land` needs a passing receipt bound to HEAD and a passing
+    review; it never rebases or moves the base branch, records the run as landed at HEAD, and
+    keeps the worktree and branch. `clean` removes only the run directory, leftover worker
+    worktrees `.loopsync/worktrees/<run-id>--<task>/` with their branches, and run refs.
 - `.loopsync/telemetry/<run-id>/` — local telemetry (`src/telemetry/`). `events.jsonl` (loopsync
   actions: `action.call`, `wave.*`, `attempt.*`, `verify.check`, `guard.trip`, `redaction`, `retry`,
   `circuit.abort`, `judge.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`,
