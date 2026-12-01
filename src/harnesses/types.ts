@@ -35,6 +35,8 @@ export interface HarnessLaunchOptions {
   signal?: AbortSignal;
   /** Optional model id passed through to harnesses that accept `--model`. */
   model?: string;
+  /** Optional provider name; harnesses that support it pair it with `model`. */
+  provider?: string;
   /**
    * When true, let the CLI load the user's personal settings, MCP servers, hooks, and plugins.
    * Default false: a headless worker sees loopsync's MCP server only.

@@ -235,6 +235,46 @@ describe("harness launchers", () => {
     ]);
   });
 
+  it("passes a Pi provider only with a model", () => {
+    const args = buildPiArgv({
+      prompt: "do it",
+      mode: "work",
+      model: "deepseek-v4.1-flash",
+      provider: "opencode-go",
+    });
+    expect(args.slice(args.indexOf("--provider"), args.indexOf("--provider") + 4)).toEqual([
+      "--provider",
+      "opencode-go",
+      "--model",
+      "deepseek-v4.1-flash",
+    ]);
+    expect(
+      buildPiArgv({ prompt: "do it", mode: "work", model: "deepseek-v4.1-flash" })
+    ).not.toContain("--provider");
+    expect(buildPiArgv({ prompt: "do it", mode: "work", provider: "opencode-go" })).not.toContain(
+      "--provider"
+    );
+  });
+
+  it("passes the OpenCode provider as a model prefix only for bare model names", () => {
+    expect(
+      buildOpencodeArgv({
+        prompt: "do it",
+        mode: "work",
+        model: "deepseek-v4.1-flash",
+        provider: "opencode-go",
+      })
+    ).toEqual(["run", "--format", "json", "--auto", "--model", "opencode-go/deepseek-v4.1-flash", "do it"]);
+    expect(
+      buildOpencodeArgv({
+        prompt: "do it",
+        mode: "work",
+        model: "openai/gpt",
+        provider: "opencode-go",
+      })
+    ).toEqual(["run", "--format", "json", "--auto", "--model", "openai/gpt", "do it"]);
+  });
+
   it("gives OpenCode the loopsync MCP server in OPENCODE_CONFIG_CONTENT", () => {
     const loopsync = defaultMcpServerCommand();
     const { env } = getHarness("opencode").buildArgv({

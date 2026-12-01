@@ -32,6 +32,8 @@ export interface OpencodeLaunchOptions {
   prompt: string;
   mode: "plan" | "work";
   model?: string;
+  /** Provider prefix for a bare model name (`--model <provider>/<model>`). */
+  provider?: string;
   inheritUserSettings?: boolean;
 }
 
@@ -57,7 +59,11 @@ export interface OpencodeLaunchOptions {
 export function buildOpencodeArgv(options: OpencodeLaunchOptions): string[] {
   const args = ["run", "--format", "json", "--auto"];
   if (options.model) {
-    args.push("--model", options.model);
+    const model =
+      options.provider && !options.model.includes("/")
+        ? `${options.provider}/${options.model}`
+        : options.model;
+    args.push("--model", model);
   }
   args.push(options.prompt);
   return args;

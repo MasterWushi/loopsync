@@ -10,6 +10,8 @@ export interface PiLaunchOptions {
   prompt: string;
   mode: "plan" | "work";
   model?: string;
+  /** Provider to search for `--model` (`--provider <name>`); needs a model. */
+  provider?: string;
   inheritUserSettings?: boolean;
   /** Path of the `pi-opencode-go-cache` extension, loaded with `-e` (isolated mode only). */
   extensionPath?: string;
@@ -82,6 +84,9 @@ export function buildPiArgv(options: PiLaunchOptions): string[] {
     args.push("--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp");
   }
   if (options.model) {
+    if (options.provider) {
+      args.push("--provider", options.provider);
+    }
     args.push("--model", options.model);
   }
   if (options.mode === "plan") {

@@ -787,7 +787,7 @@ async function launchWorker(
   options: {
     repoRoot: string;
     harness: HarnessName;
-    /** Resolved builder model; provider is role metadata only. */
+    /** Resolved builder model and optional provider, passed to the harness launch. */
     model: string;
     provider?: string;
     baseSha: string;
@@ -869,6 +869,7 @@ async function runWorkerAttempt(
       extraAllowedTools: pruned.tools,
       extraMcpServers: pruned.servers,
       model: options.model,
+      ...(options.provider ? { provider: options.provider } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
