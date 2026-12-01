@@ -281,6 +281,29 @@ export async function deleteRunRefs(repoRoot: string, runId: string): Promise<st
   return refs;
 }
 
+export interface WorktreeLayout {
+  /** True when `cwd` is inside a linked worktree (`git worktree add`), not the main checkout. */
+  linked: boolean;
+  /** Absolute per-worktree git dir (`git rev-parse --absolute-git-dir`). */
+  gitDir: string;
+  /** Absolute shared git dir (`git rev-parse --git-common-dir`). */
+  commonDir: string;
+}
+
+/**
+ * Detect whether `cwd` is in a linked worktree: its git dir differs from the common git dir.
+ * In the main checkout both resolve to the same `.git` directory.
+ */
+export async function detectWorktreeLayout(cwd: string): Promise<WorktreeLayout> {
+  const [gitDirRaw, commonDirRaw] = await Promise.all([
+    runGit(cwd, ["rev-parse", "--absolute-git-dir"]),
+    runGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+  ]);
+  const gitDir = await realpath(resolve(cwd, gitDirRaw.trim()));
+  const commonDir = await realpath(resolve(cwd, commonDirRaw.trim()));
+  return { linked: gitDir !== commonDir, gitDir, commonDir };
+}
+
 /**
  * Resolve the main repository root, also when `cwd` is inside a linked worktree.
  * Run state lives under the main repo's `.loopsync/`, never inside a worktree.

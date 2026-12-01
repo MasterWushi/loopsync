@@ -69,6 +69,19 @@ export const ciRerunRecordSchema = z.object({
   requestedAt: z.string(),
 });
 
+export const runLayoutSchema = z.enum(["in-place", "sibling"]);
+export type RunLayout = z.infer<typeof runLayoutSchema>;
+
+/** The run's layout; state written before layouts existed counts as "sibling". */
+export function runLayout(state: Pick<RunState, "layout">): RunLayout {
+  return state.layout ?? "sibling";
+}
+
+/** True when the run works directly in the user's linked worktree (no candidate worktree). */
+export function isInPlaceRun(state: Pick<RunState, "layout">): boolean {
+  return runLayout(state) === "in-place";
+}
+
 export const runStateSchema = z.object({
   runId: z.string().min(1),
   issueNumber: z.number().int().positive().optional(),
@@ -80,6 +93,11 @@ export const runStateSchema = z.object({
   worktreePath: z.string().default(""),
   /** Run branch, recorded so cleanup can find it after the worktree is gone. */
   branch: z.string().min(1).optional(),
+  /**
+   * Worktree layout. "in-place": the candidate is the user's linked worktree (worktreePath)
+   * on its own branch. "sibling": loopsync created the candidate worktree. Absent means sibling.
+   */
+  layout: runLayoutSchema.optional(),
   specSha256: z.string().optional(),
   status: runStatusSchema.default("initialized"),
   currentWave: z.number().int().nonnegative().default(0),

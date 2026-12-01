@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { access } from "node:fs/promises";
-import { join } from "node:path";
+import { access, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
 import { syncRepoFiles } from "./repo-sync.js";
@@ -15,7 +15,11 @@ import {
   type IssueDetails,
 } from "../git/github.js";
 import { setupWorktree } from "../git/worktree-setup.js";
-import { createWorktree } from "../git/worktree.js";
+import {
+  createWorktree,
+  detectWorktreeLayout,
+  ensureLoopsyncGitignored,
+} from "../git/worktree.js";
 import { missingBundledSkills, missingBundledSkillsWarning } from "../harnesses/skills.js";
 import {
   executionPath,
@@ -24,6 +28,7 @@ import {
   writeFileAtomic,
   writeRunState,
   writeTasks,
+  type RunLayout,
   type RunState,
   type TasksJson,
 } from "../state/store.js";
@@ -36,6 +41,14 @@ export const startInputSchema = z
     criteria: z.array(z.string().min(1)).optional(),
     base: z.string().min(1).optional(),
     runId: z.string().min(1).optional(),
+    layout: z
+      .enum(["auto", "in-place", "sibling"])
+      .optional()
+      .describe(
+        '"in-place" works directly in the current linked worktree on its branch; "sibling" ' +
+          'creates a new run worktree. "auto" (default) picks in-place only for a clean linked ' +
+          "worktree on a named branch that is not the base branch."
+      ),
     pr: z.coerce
       .number()
       .int()
@@ -58,6 +71,8 @@ export interface StartResult {
   baseRef?: string;
   baseSha: string;
   worktreePath: string;
+  /** "in-place": worktreePath is the user's linked worktree; "sibling": a new run worktree. */
+  layout: RunLayout;
   specPath: string;
   tasksPath: string;
   executionPath: string;
@@ -232,6 +247,78 @@ function renderSpec(input: {
   ].join("\n");
 }
 
+export interface LayoutDecision {
+  layout: RunLayout;
+  /** In-place only: the linked worktree root, its current branch, and its HEAD. */
+  checkout?: { path: string; branch: string; headSha: string };
+  /** Why in-place was not picked (auto mode only). */
+  reason?: string;
+}
+
+async function tryGit(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    return (await gitOutput(cwd, args)).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pick the run layout for the checkout at `cwd`. In-place needs every condition: a linked
+ * worktree that loopsync did not create, a clean working tree, and HEAD on a named branch that
+ * is not the base branch. "auto" falls back to sibling; explicit "in-place" throws and names
+ * the failed condition.
+ */
+export async function resolveStartLayout(
+  repoRoot: string,
+  cwd: string,
+  requested: "auto" | "in-place" | "sibling",
+  baseBranch: string
+): Promise<LayoutDecision> {
+  if (requested === "sibling") {
+    return { layout: "sibling" };
+  }
+  const checkPlace = async (): Promise<LayoutDecision | string> => {
+    const toplevel = await tryGit(cwd, ["rev-parse", "--show-toplevel"]);
+    if (!toplevel) {
+      return `${cwd} is not inside a git working tree`;
+    }
+    const path = await realpath(toplevel);
+    const layout = await detectWorktreeLayout(path);
+    if (!layout.linked) {
+      return `${path} is the main checkout, not a linked worktree`;
+    }
+    const managedRoot = join(await realpath(repoRoot), ".loopsync", "worktrees");
+    const fromManaged = relative(managedRoot, path);
+    if (fromManaged === "" || (!fromManaged.startsWith("..") && !isAbsolute(fromManaged))) {
+      return `${path} is a loopsync-managed worktree, not a user linked worktree`;
+    }
+    // Run state may live inside this checkout; keep .loopsync/ out of the clean check.
+    await ensureLoopsyncGitignored(path);
+    const status = await gitOutput(path, ["status", "--porcelain", "--untracked-files=normal"]);
+    if (status.trim() !== "") {
+      return `the working tree at ${path} is not clean`;
+    }
+    const branch = await tryGit(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    if (!branch) {
+      return `HEAD in ${path} is detached, not on a named branch`;
+    }
+    if (branch === baseBranch) {
+      return `HEAD in ${path} is on the base branch ${baseBranch}`;
+    }
+    const headSha = (await gitOutput(path, ["rev-parse", "HEAD"])).trim();
+    return { layout: "in-place", checkout: { path, branch, headSha } };
+  };
+  const result = await checkPlace();
+  if (typeof result !== "string") {
+    return result;
+  }
+  if (requested === "in-place") {
+    throw new Error(`Cannot start with layout "in-place": ${result}.`);
+  }
+  return { layout: "sibling", reason: result };
+}
+
 export const startAction = defineAction({
   name: "start",
   description:
@@ -295,6 +382,12 @@ export const startAction = defineAction({
     );
     const baseBranch = resolvedBase.branch;
     const baseRef = resolvedBase.baseRef;
+    const layoutDecision = await resolveStartLayout(
+      repoRoot,
+      ctx.cwd ?? repoRoot,
+      input.layout ?? "auto",
+      baseBranch
+    );
     const warnings: string[] = [];
     // Repo-owned loopsync files move forward with the installed version, but only in
     // a clean checkout of the base branch so no user work is mixed into the commit.
@@ -304,15 +397,26 @@ export const startAction = defineAction({
     } catch (error) {
       warnings.push(`Could not check loopsync files in this repo: ${errorMessage(error)}`);
     }
-    const branchName = issue ? `loopsync/issue-${issue.number}` : `loopsync/${runId}`;
-    const basePlan = baseRef
-      ? { ref: baseRef, warnings: [] as string[] }
-      : await resolveBaseRef(repoRoot, baseBranch);
-    const worktree = await createWorktree(repoRoot, branchName, basePlan.ref, runId);
-    await setupWorktree(repoRoot, worktree.path, config, await detectProject(repoRoot), {
-      logDir: join(runDirectory(repoRoot, runId), "logs"),
-      maxChars: config.circuitBreakers.toolOutputMaxChars,
-    });
+    const layout = layoutDecision.layout;
+    let worktree: { path: string; branch: string; baseSha: string };
+    let basePlan: ResolvedBaseRef;
+    if (layoutDecision.checkout) {
+      // In-place: the user's linked worktree is the candidate. No worktree is created, and
+      // nothing is written into the checkout, so it stays clean.
+      const { checkout } = layoutDecision;
+      worktree = { path: checkout.path, branch: checkout.branch, baseSha: checkout.headSha };
+      basePlan = { ref: checkout.headSha, warnings: [] };
+    } else {
+      const branchName = issue ? `loopsync/issue-${issue.number}` : `loopsync/${runId}`;
+      basePlan = baseRef
+        ? { ref: baseRef, warnings: [] as string[] }
+        : await resolveBaseRef(repoRoot, baseBranch);
+      worktree = await createWorktree(repoRoot, branchName, basePlan.ref, runId);
+      await setupWorktree(repoRoot, worktree.path, config, await detectProject(repoRoot), {
+        logDir: join(runDirectory(repoRoot, runId), "logs"),
+        maxChars: config.circuitBreakers.toolOutputMaxChars,
+      });
+    }
 
     let criteria: string[];
     if (input.criteria !== undefined && input.criteria.length > 0) {
@@ -379,6 +483,7 @@ export const startAction = defineAction({
       baseSha: worktree.baseSha,
       worktreePath: worktree.path,
       branch: worktree.branch,
+      layout,
       specSha256: tasks.specSha256,
       status: "initialized",
       currentWave: 0,
@@ -417,6 +522,7 @@ export const startAction = defineAction({
       ...(baseRef ? { baseRef } : {}),
       baseSha: worktree.baseSha,
       worktreePath: worktree.path,
+      layout,
       specPath,
       tasksPath: tasksFile,
       executionPath: executionPath(repoRoot, runId),
