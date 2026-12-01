@@ -17,6 +17,7 @@ import {
   assertInsideWorktree,
   createRefNoOverwrite,
   createWorktree,
+  detectWorktreeLayout,
   removeWorktree,
   workerRefName,
 } from "../git/worktree.js";
@@ -33,6 +34,7 @@ import { workerVerifyRule } from "../harnesses/mcp.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
 import type { HarnessCommand, HarnessResult } from "../harnesses/types.js";
 import {
+  isInPlaceRun,
   logsDir,
   readReceipt,
   readRunState,
@@ -238,6 +240,13 @@ export interface WorkerEntry {
   savedRef?: string;
   /** True once the worker worktree was prepared and the harness was started. */
   launched?: boolean;
+  /**
+   * In-place single-task wave: the worker runs in the candidate itself (the user's linked
+   * worktree) on its branch. loopsync never creates, removes, or deletes it.
+   */
+  direct?: boolean;
+  /** `ls-remote` output for a direct worker's branch before launch; a change means a push. */
+  remoteBaseline?: string;
 }
 
 interface WorkerOutcome {
@@ -448,18 +457,27 @@ async function buildWorkerPrompt(options: {
   return sections.join("\n\n");
 }
 
-async function assertBranchNotPushed(repoRoot: string, branch: string): Promise<void> {
+async function remoteBranchRefs(repoRoot: string, branch: string): Promise<string> {
   const remotes = splitLines(await gitOutput(repoRoot, ["remote"]));
   if (!remotes.includes("origin")) {
-    return;
+    return "";
   }
-  const remoteRefs = await gitOutput(repoRoot, [
-    "ls-remote",
-    "--heads",
-    "origin",
-    `refs/heads/${branch}`,
-  ]);
-  if (remoteRefs.trim()) {
+  return (
+    await gitOutput(repoRoot, ["ls-remote", "--heads", "origin", `refs/heads/${branch}`])
+  ).trim();
+}
+
+/**
+ * A worker branch must not exist on origin. A direct (in-place) worker uses the user's branch,
+ * which can already be on origin, so there the remote ref must not change during the attempt.
+ */
+async function assertBranchNotPushed(
+  repoRoot: string,
+  branch: string,
+  baseline = ""
+): Promise<void> {
+  const remoteRefs = await remoteBranchRefs(repoRoot, branch);
+  if (remoteRefs !== baseline) {
     throw new Error(`Worker pushed ${branch} to origin; workers must commit locally only`);
   }
 }
@@ -699,7 +717,7 @@ async function inspectWorker(
     }
 
     try {
-      await assertBranchNotPushed(options.repoRoot, entry.branch);
+      await assertBranchNotPushed(options.repoRoot, entry.branch, entry.remoteBaseline);
     } catch (error) {
       if (errorMessage(error).startsWith("Worker pushed")) {
         guardTrips.push({ guard: "pushed", paths: [entry.branch] });
@@ -972,6 +990,33 @@ async function resetCandidate(candidatePath: string, sha: string): Promise<void>
   await gitOutput(candidatePath, ["reset", "--hard", sha]);
 }
 
+/**
+ * Why an in-place candidate must not be reset, or null when it is safe. The reset is safe only
+ * while the candidate is on its branch, HEAD is the tip loopsync made, and preWaveSha is an
+ * ancestor, so `reset --hard preWaveSha` drops only this wave's commits.
+ */
+async function inPlaceRollbackProblem(
+  candidatePath: string,
+  branch: string,
+  preWaveSha: string,
+  loopsyncTip: string
+): Promise<string | null> {
+  const current = (await gitOutput(candidatePath, ["branch", "--show-current"])).trim();
+  if (current !== branch) {
+    return `the checkout is on ${current || "a detached HEAD"}, not ${branch}`;
+  }
+  const head = await currentHeadSha(candidatePath);
+  if (head !== loopsyncTip) {
+    return `HEAD moved to ${head}, not the loopsync commit ${loopsyncTip}`;
+  }
+  try {
+    await gitOutput(candidatePath, ["merge-base", "--is-ancestor", preWaveSha, head]);
+  } catch {
+    return `${preWaveSha} is not an ancestor of HEAD`;
+  }
+  return null;
+}
+
 /** Emit one `retry` or `circuit.abort` event per failed task. */
 async function emitFailureDecisions(
   telemetry: TelemetryContext,
@@ -1097,24 +1142,37 @@ export async function executeWave(
     throw new Error(`Run ${runId} has no worktreePath in state.json`);
   }
   const candidatePath = state.worktreePath;
+  const inPlace = isInPlaceRun(state);
   await assertInsideWorktree(candidatePath, candidatePath);
-  // The candidate must be the run's isolated worktree, never the main checkout.
-  const expectedCandidatePath = join(repoRoot, ".loopsync", "worktrees", runId);
-  const actualCandidate = await realpath(candidatePath);
-  let expectedCandidate: string;
-  try {
-    expectedCandidate = await realpath(expectedCandidatePath);
-  } catch {
-    throw new Error(`Run ${runId} worktree not found at ${expectedCandidatePath}`);
-  }
-  if (actualCandidate !== expectedCandidate) {
-    throw new Error(
-      `Run ${runId} candidate worktree resolves to ${actualCandidate}, expected ${expectedCandidate}`
-    );
+  if (inPlace) {
+    // In-place: the candidate is the user's linked worktree, never the main checkout.
+    if (!(await detectWorktreeLayout(candidatePath)).linked) {
+      throw new Error(`Run ${runId} is in-place, but ${candidatePath} is not a linked worktree`);
+    }
+  } else {
+    // The candidate must be the run's isolated worktree, never the main checkout.
+    const expectedCandidatePath = join(repoRoot, ".loopsync", "worktrees", runId);
+    const actualCandidate = await realpath(candidatePath);
+    let expectedCandidate: string;
+    try {
+      expectedCandidate = await realpath(expectedCandidatePath);
+    } catch {
+      throw new Error(`Run ${runId} worktree not found at ${expectedCandidatePath}`);
+    }
+    if (actualCandidate !== expectedCandidate) {
+      throw new Error(
+        `Run ${runId} candidate worktree resolves to ${actualCandidate}, expected ${expectedCandidate}`
+      );
+    }
   }
   const candidateBranch = (await gitOutput(candidatePath, ["branch", "--show-current"])).trim();
   if (!candidateBranch) {
     throw new Error(`Run ${runId} candidate worktree has a detached HEAD`);
+  }
+  if (inPlace && state.branch && candidateBranch !== state.branch) {
+    throw new Error(
+      `Run ${runId} is in-place on branch ${state.branch}, but ${candidatePath} is on ${candidateBranch}`
+    );
   }
   const preWaveSha = await currentHeadSha(candidatePath);
   const dirty = (await gitOutput(candidatePath, ["status", "--porcelain"])).trim();
@@ -1262,14 +1320,17 @@ export async function executeWave(
   const mcpConfigDir = join(runDirectory(repoRoot, runId), "mcp");
   const timeoutSec = workerTimeoutSec(deadline, tasksJson.budget.maxTaskWallClockSec);
   const workerEntries: WorkerEntry[] = [];
+  // In-place with one runnable task: the worker runs in the candidate on its branch.
+  const direct = inPlace && runnable.length === 1;
   for (const task of runnable) {
     const workerName = `${runId}--${task.id}`;
     workerEntries.push({
       task,
-      worktreePath: join(repoRoot, ".loopsync", "worktrees", workerName),
-      branch: `loopsync/${workerName}`,
+      worktreePath: direct ? candidatePath : join(repoRoot, ".loopsync", "worktrees", workerName),
+      branch: direct ? candidateBranch : `loopsync/${workerName}`,
       prompt: "",
       logPath: join(logsDir(repoRoot, runId), `wave-${wave}-${task.id}.log`),
+      ...(direct ? { direct: true } : {}),
     });
   }
 
@@ -1345,6 +1406,32 @@ export async function executeWave(
 
   const warnings: string[] = [];
   const outcomeById = new Map<string, WorkerOutcome>();
+  // In-place: the candidate HEAD after loopsync's own last change. A rollback resets to
+  // preWaveSha only while HEAD is still here, so it removes only this wave's commits.
+  let loopsyncTip = preWaveSha;
+  const rollbackCandidate = async (): Promise<void> => {
+    if (!inPlace) {
+      await resetCandidate(candidatePath, preWaveSha);
+      return;
+    }
+    const problem = await inPlaceRollbackProblem(
+      candidatePath,
+      candidateBranch,
+      preWaveSha,
+      loopsyncTip
+    );
+    if (problem) {
+      warnings.push(
+        `Did not roll back ${candidatePath} to ${preWaveSha}: ${problem}. Check the branch by hand.`
+      );
+      return;
+    }
+    await resetCandidate(candidatePath, preWaveSha);
+    if (direct) {
+      // The tree was clean before the wave, so untracked files are the worker's.
+      await gitOutput(candidatePath, ["clean", "-fd"]);
+    }
+  };
   let tasksAfter = tasksJson;
   let verifySummary: WaveVerifySummary | null = null;
   let action: WaveResult["action"] = "failed";
@@ -1417,6 +1504,37 @@ export async function executeWave(
     for (const entry of workerEntries) {
       try {
         assertSafeTaskId(entry.task.id);
+        if (entry.direct) {
+          // No worker worktree or branch: the worker runs in the candidate itself.
+          entry.remoteBaseline = await remoteBranchRefs(repoRoot, entry.branch);
+          let reuseNote: string | undefined;
+          if (entry.task.savedRef) {
+            const reuse = await reuseSavedCommits(entry, entry.task.savedRef, preWaveSha);
+            reuseNote = reuse.note || undefined;
+            if (reuseNote) {
+              warnings.push(
+                reuse.reused
+                  ? `Task ${entry.task.id}: reused saved commits from ${entry.task.savedRef}.`
+                  : `Task ${entry.task.id}: saved commits at ${entry.task.savedRef} were not reused; the worker starts clean.`
+              );
+            }
+          }
+          entry.prompt = await buildWorkerPrompt({
+            candidatePath,
+            repoRoot,
+            runId,
+            wave,
+            task: entry.task,
+            budget: tasksJson.budget,
+            maxRetries: config.circuitBreakers.maxWaveRetries,
+            harness: input.harness,
+            ...(input.promptSuffix ? { promptSuffix: input.promptSuffix } : {}),
+            ...(reuseNote ? { reuseNote } : {}),
+          });
+          entry.launched = true;
+          launchEntries.push(entry);
+          continue;
+        }
         await removeWorktree(repoRoot, entry.worktreePath, true).catch(() => undefined);
         await gitOutput(repoRoot, ["branch", "-D", entry.branch]).catch(() => undefined);
         const leftover = (await gitOutput(repoRoot, ["branch", "--list", entry.branch])).trim();
@@ -1490,6 +1608,9 @@ export async function executeWave(
     for (const outcome of launched) {
       outcomeById.set(outcome.task.id, outcome);
     }
+    if (direct) {
+      loopsyncTip = await currentHeadSha(candidatePath);
+    }
     // Keep every worker's commits on a ref before the candidate can be reset.
     for (const entry of launchEntries) {
       try {
@@ -1507,8 +1628,16 @@ export async function executeWave(
       if (!outcome.ok) {
         continue;
       }
+      if (direct) {
+        // The worker's commits are already on the candidate branch.
+        outcomeById.set(outcome.task.id, { ...outcome, commitSha: loopsyncTip });
+        continue;
+      }
       const integratedOutcome = await integrateOutcome(outcome, candidatePath);
       outcomeById.set(integratedOutcome.task.id, integratedOutcome);
+      if (inPlace) {
+        loopsyncTip = await currentHeadSha(candidatePath);
+      }
     }
 
     const finalOutcomes = runnable
@@ -1544,7 +1673,7 @@ export async function executeWave(
           { repoRoot, cwd: candidatePath }
         );
       } catch (error) {
-        await resetCandidate(candidatePath, preWaveSha);
+        await rollbackCandidate();
         await writeRunState(repoRoot, runId, {
           ...state,
           startedAt,
@@ -1594,7 +1723,7 @@ export async function executeWave(
         action = "advanced";
         passed = true;
       } else {
-        await resetCandidate(candidatePath, preWaveSha);
+        await rollbackCandidate();
         const receipt = await readReceipt(repoRoot, runId, verifyResult.sha);
         const verifiedTelemetry = childTelemetryContext(waveTelemetry, { gitSha: verifyResult.sha });
         if (receipt) {
@@ -1627,7 +1756,7 @@ export async function executeWave(
       }
     } else {
       // A partially integrated candidate is never verified; restore the pre-wave state.
-      await resetCandidate(candidatePath, preWaveSha);
+      await rollbackCandidate();
       const records: FailureRecord[] = failures.map((outcome) => ({
         taskId: outcome.task.id,
         failureHash: outcome.failureHash ?? hashText(outcome.reason ?? "unknown", candidatePath),
@@ -1678,7 +1807,13 @@ export async function executeWave(
     throw error;
   } finally {
     await closeReceiver();
-    await cleanupWorkers(repoRoot, workerEntries, warnings, { runId, baseSha: preWaveSha });
+    // A direct worker ran in the candidate; its worktree and branch are the user's.
+    await cleanupWorkers(
+      repoRoot,
+      workerEntries.filter((entry) => !entry.direct),
+      warnings,
+      { runId, baseSha: preWaveSha }
+    );
     await writeExecutionMd(repoRoot, runId, tasksAfter);
   }
 
