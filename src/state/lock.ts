@@ -116,58 +116,91 @@ async function tryCreate(path: string, info: LockInfo): Promise<boolean> {
     }
     throw error;
   }
+  let written = false;
   try {
     await handle.writeFile(`${JSON.stringify(info)}\n`);
+    written = true;
   } finally {
-    await handle.close();
+    await handle.close().catch(() => undefined);
+    if (!written) {
+      // Do not leave an empty lock file behind: other acquirers would wait on it.
+      await unlink(path).catch(() => undefined);
+    }
   }
   return true;
 }
 
-/** True when the lock at `path` is stale: its pid is dead, or it has no valid content for too long. */
-async function isStale(path: string, alive: (pid: number) => boolean): Promise<boolean> {
+/** What a stale check saw: `info` is null when the file had no valid content. */
+interface StaleSnapshot {
+  info: LockInfo | null;
+}
+
+/**
+ * Returns a snapshot when the lock at `path` is stale (its pid is dead, or it has no valid
+ * content for too long). Returns null when it is live or gone.
+ */
+async function checkStale(path: string, alive: (pid: number) => boolean): Promise<StaleSnapshot | null> {
   let info: LockInfo | null;
   try {
     info = await readLockInfo(path);
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  if (info) {
+    return alive(info.pid) ? null : { info };
+  }
+  try {
+    const { mtimeMs } = await stat(path);
+    return Date.now() - mtimeMs > UNREADABLE_LOCK_STALE_MS ? { info: null } : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameLock(a: LockInfo | null, b: LockInfo | null): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  return a.pid === b.pid && a.acquiredAt === b.acquiredAt && a.token === b.token;
+}
+
+/**
+ * Move a stale lock aside to a unique name (the rename is atomic, so only one taker wins), then
+ * re-read it. Delete it only when it is still the same dead lock that `checkStale` saw. When
+ * another acquirer replaced the file in the gap, never delete it: put it back and let the caller
+ * retry. Returns true when the stale lock was removed.
+ */
+async function takeOverStale(
+  path: string,
+  seen: StaleSnapshot,
+  alive: (pid: number) => boolean
+): Promise<boolean> {
+  const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
+  try {
+    await rename(path, aside);
   } catch (error) {
     if (errnoCode(error) === "ENOENT") {
       return false;
     }
     throw error;
   }
-  if (info) {
-    return !alive(info.pid);
-  }
-  try {
-    const { mtimeMs } = await stat(path);
-    return Date.now() - mtimeMs > UNREADABLE_LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Move a stale lock aside. The rename is atomic, so only one taker wins. When the moved file
- * turns out to be a live lock (another taker replaced it between check and rename), put it back.
- */
-async function takeOverStale(path: string, alive: (pid: number) => boolean): Promise<void> {
-  const aside = `${path}.stale-${process.pid}-${randomUUID()}`;
-  try {
-    await rename(path, aside);
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") {
-      return;
-    }
-    throw error;
-  }
-  try {
-    const moved = await readLockInfo(aside).catch(() => null);
-    if (moved && alive(moved.pid)) {
-      await link(aside, path).catch(() => undefined);
-    }
-  } finally {
+  const moved = await readLockInfo(aside).catch(() => null);
+  if (sameLock(moved, seen.info) && (moved === null || !alive(moved.pid))) {
     await unlink(aside).catch(() => undefined);
+    return true;
   }
+  // Not the lock we judged stale: restore it. link() fails when a new lock already exists at
+  // `path`; then keep the moved file in place rather than delete another holder's lock.
+  try {
+    await link(aside, path);
+    await unlink(aside).catch(() => undefined);
+  } catch {
+    // Leave `aside` on disk.
+  }
+  return false;
 }
 
 /**
@@ -192,14 +225,14 @@ export async function acquireLock(path: string, options: AcquireLockOptions = {}
     if (await tryCreate(path, info)) {
       break;
     }
-    if (await isStale(path, alive)) {
-      await takeOverStale(path, alive);
-      continue;
-    }
+    const stale = await checkStale(path, alive);
+    const removed = stale ? await takeOverStale(path, stale, alive) : false;
     if (Date.now() >= deadline) {
       throw new Error(`Timed out after ${timeoutMs} ms waiting for lock ${path}`);
     }
-    await delay(pollMs);
+    if (!removed) {
+      await delay(pollMs);
+    }
   }
 
   installExitHook();

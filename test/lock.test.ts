@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GB } from "../src/scheduler/ram.js";
@@ -88,6 +89,56 @@ describe("test_lock", () => {
     expect(info.pid).toBe(process.pid);
     expect(info.token).not.toBe("old");
     await lock.release();
+  });
+
+  it("times out when stale takeover keeps failing", async () => {
+    const path = testLockPath(root);
+    await mkdir(dirname(path), { recursive: true });
+    const pid = deadPid();
+    let n = 0;
+    const writeStale = () =>
+      writeFileSync(path, JSON.stringify({ pid, acquiredAt: new Date(n).toISOString(), token: `stale-${n++}` }));
+    writeStale();
+    // Each stale check sees a fresh dead lock replace the one it read, so takeover never succeeds.
+    await expect(
+      acquireLock(path, {
+        pollMs: 1,
+        timeoutMs: 50,
+        isPidAlive: () => {
+          writeStale();
+          return false;
+        },
+      })
+    ).rejects.toThrow(/Timed out/);
+    expect(n).toBeGreaterThan(1);
+  });
+
+  it("does not delete a lock replaced by a live holder during takeover", async () => {
+    const path = testLockPath(root);
+    await mkdir(dirname(path), { recursive: true });
+    const dead = deadPid();
+    await writeFile(path, JSON.stringify({ pid: dead, acquiredAt: new Date(0).toISOString(), token: "old" }));
+    const live = { pid: process.pid, acquiredAt: new Date().toISOString(), token: "live" };
+    let replaced = false;
+    await expect(
+      acquireLock(path, {
+        pollMs: 1,
+        timeoutMs: 50,
+        isPidAlive: (p) => {
+          if (p === dead && !replaced) {
+            // A third acquirer takes over and creates its lock between the check and the rename.
+            replaced = true;
+            writeFileSync(path, JSON.stringify(live));
+            return false;
+          }
+          return p !== dead;
+        },
+      })
+    ).rejects.toThrow(/Timed out/);
+    expect(replaced).toBe(true);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(live);
+    const leftovers = (await readdir(dirname(path))).filter((name) => name !== "test.lock");
+    expect(leftovers).toEqual([]);
   });
 
   it("does not take a lock when free RAM is 3.0 GB or more", async () => {

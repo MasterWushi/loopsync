@@ -5,6 +5,7 @@ import {
   signalGroup,
   spawnInGroup,
   stopProcessGroup,
+  trackGroup,
 } from "../src/harnesses/process-group.js";
 import type { ChildProcess } from "node:child_process";
 
@@ -61,6 +62,19 @@ describe.skipIf(process.platform === "win32")("process-group", () => {
     });
     expect(signalGroup(4242, "SIGTERM")).toBe(true);
     expect(() => signalGroup(4242, "SIGTERM", true)).toThrow("not permitted");
+  });
+
+  it("untracks the group even when a strict stop throws", async () => {
+    const before = activeGroupCount();
+    trackGroup(4243);
+    expect(activeGroupCount()).toBe(before + 1);
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+    });
+    await expect(stopProcessGroup(fakeChild(4243), { strict: true, wait: async () => {} })).rejects.toThrow(
+      "not permitted"
+    );
+    expect(activeGroupCount()).toBe(before);
   });
 
   it("tracks a spawned group until it closes and reaps a grandchild that ignores signals", async () => {

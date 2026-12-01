@@ -161,13 +161,15 @@ export async function stopProcessGroup(
   }
   const wait = options.wait ?? waitForGroupExit;
   const strict = options.strict ?? false;
-  for (const step of options.steps ?? defaultStopSteps()) {
-    if (!signalGroup(pid, step.signal, strict)) {
-      untrackGroup(pid);
-      return;
+  try {
+    for (const step of options.steps ?? defaultStopSteps()) {
+      if (!signalGroup(pid, step.signal, strict)) {
+        return;
+      }
+      await wait(step.graceMs, pid);
     }
-    await wait(step.graceMs, pid);
+    signalGroup(pid, "SIGKILL", strict);
+  } finally {
+    untrackGroup(pid);
   }
-  signalGroup(pid, "SIGKILL", strict);
-  untrackGroup(pid);
 }
