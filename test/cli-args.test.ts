@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseArrayFlag, parseObjectFlag } from "../src/bin/cli-args.js";
+import { parseArrayFlag, parseObjectFlag, storeFlagValue } from "../src/bin/cli-args.js";
 
 describe("CLI array flags", () => {
   it("parses a JSON array and keeps commas inside an entry", () => {
@@ -29,5 +29,30 @@ describe("CLI array flags", () => {
     expect(() => parseObjectFlag("{oops")).toThrow(/Invalid JSON object/);
     expect(() => parseObjectFlag('["not","an","object"]')).toThrow(/must be an object/);
     expect(() => parseObjectFlag("null")).toThrow(/must be an object/);
+  });
+});
+
+describe("CLI repeatable --role flags", () => {
+  it("collects two --role values in order and keeps each value intact", () => {
+    const input: Record<string, unknown> = {};
+    storeFlagValue(input, "roles", "builder=pi:m1@prov,fallback=opencode:m2");
+    storeFlagValue(input, "roles", "reviewer=codex:m3");
+    expect(input.roles).toEqual([
+      "builder=pi:m1@prov,fallback=opencode:m2",
+      "reviewer=codex:m3",
+    ]);
+  });
+
+  it("appends to an existing roles array", () => {
+    const input: Record<string, unknown> = { roles: ["builder=pi:m1"] };
+    storeFlagValue(input, "roles", "reviewer=codex:m2");
+    expect(input.roles).toEqual(["builder=pi:m1", "reviewer=codex:m2"]);
+  });
+
+  it("keeps last-value-wins for flags that are not repeatable", () => {
+    const input: Record<string, unknown> = {};
+    storeFlagValue(input, "harness", "pi");
+    storeFlagValue(input, "harness", "codex");
+    expect(input.harness).toBe("codex");
   });
 });

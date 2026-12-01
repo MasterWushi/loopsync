@@ -4,7 +4,7 @@ import { actions, getAction, type RegistryAction } from "../actions/registry.js"
 import { invokeAction } from "../actions/define-action.js";
 import { resolveRepoRoot } from "../git/worktree.js";
 import { VERSION } from "../version.js";
-import { parseArrayFlag, parseObjectFlag } from "./cli-args.js";
+import { parseArrayFlag, parseObjectFlag, storeFlagValue } from "./cli-args.js";
 
 interface ParsedCli {
   command: string | null;
@@ -17,6 +17,8 @@ interface ParsedCli {
 const KEY_ALIASES: Record<string, string> = {
   run: "runId",
   ref: "target",
+  /** `--role` is repeatable and maps to the `roles` array input. */
+  role: "roles",
 };
 
 /** `--ref` is `target` for drift and `ref` for baseline; follow the action schema. */
@@ -73,7 +75,11 @@ function parseArgv(argv: string[]): ParsedCli {
     if (arg.startsWith("--")) {
       const equals = arg.indexOf("=");
       if (equals >= 0) {
-        parsed.input[normalizeKey(arg.slice(2, equals))] = arg.slice(equals + 1);
+        storeFlagValue(
+          parsed.input,
+          normalizeKey(arg.slice(2, equals)),
+          arg.slice(equals + 1)
+        );
         continue;
       }
       const rawKey = arg.slice(2);
@@ -83,8 +89,10 @@ function parseArgv(argv: string[]): ParsedCli {
       }
       const next = argv[index + 1];
       if (next !== undefined && !next.startsWith("-")) {
-        parsed.input[normalizeKey(rawKey)] = next;
+        storeFlagValue(parsed.input, normalizeKey(rawKey), next);
         index += 1;
+      } else if (normalizeKey(rawKey) === "roles") {
+        throw new Error("Missing value for --role.");
       } else {
         parsed.input[normalizeKey(rawKey)] = true;
       }
@@ -160,7 +168,8 @@ function isObjectSchema(field: z.ZodTypeAny): boolean {
 /**
  * CLI flags arrive as strings. Array flags use a JSON array string
  * (`--criteria '["first","second"]'`) or comma-separated values
- * (`--owned-paths a,b`). MCP clients pass real arrays and never reach this path.
+ * (`--owned-paths a,b`). Values that are already arrays, such as repeated `--role`
+ * flags, pass through unchanged. MCP clients pass real arrays and never reach this path.
  */
 function coerceCliValues(
   action: RegistryAction,
@@ -232,6 +241,12 @@ const SUBCOMMAND_USAGE: Record<string, string[]> = {
     "loopsync doctor — Check harness OAuth, the Pi cache extension, and ~/.claude/settings.json.",
     "",
     "Usage: loopsync doctor [--offline]   (each check: pass | fail | blocked | skipped | error)",
+  ],
+  wave: [
+    "loopsync wave — Run one task wave in isolated worktrees.",
+    "",
+    "Usage: loopsync wave [--run-id <id>] [--harness <name>] [--role <role>=<harness>:<model>[@<provider>][,fallback=<harness>:<model>[@<provider>]]]... [--max-workers <n>] [--dry-run]",
+    "       Repeat --role once for each role. The value is not split on commas.",
   ],
 };
 

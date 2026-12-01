@@ -26,6 +26,26 @@ export function parseArrayFlag(value: string): string[] {
 }
 
 /**
+ * Store one CLI flag value in the action input.
+ *
+ * The `roles` key is repeatable: each `--role` flag adds one entry, in order, and the
+ * value is never split on commas because it can contain `,fallback=...`. All other keys
+ * keep the last-value-wins behavior.
+ */
+export function storeFlagValue(input: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "roles" && typeof value === "string") {
+    const existing = input[key];
+    if (Array.isArray(existing)) {
+      existing.push(value);
+    } else {
+      input[key] = [value];
+    }
+    return;
+  }
+  input[key] = value;
+}
+
+/**
  * Parse one CLI value for an object-typed flag, for example
  * `--review '{"passed":true,"reviewer":"alice","summary":"ok"}'`.
  * MCP clients pass real objects and never reach this function.
