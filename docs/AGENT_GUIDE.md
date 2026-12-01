@@ -101,6 +101,15 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   fields it sets. `<loopsync home>/models.json` is an optional model catalog. The `profile`
   (`list`, `use <name>`) and `config` (`get <key>`, `set <key> <value>`, dotted keys) actions
   write these files atomically and only under the loopsync home.
+- `doctor` (`src/actions/doctor.ts`, `offline?`) returns `{ok, offline, checks}`; each check has
+  `id`, `verdict` (`pass|fail|blocked|skipped|error`), and `detail`. Checks: `claude-oauth`
+  (spawns claude with the harness env strip, reads the stream-json `system`/`init` line, then
+  stops the child; `apiKeySource` `"none"` passes, another value fails, missing is blocked; 20 s
+  timeout is an error), `codex-oauth` (`codex login status` mentions ChatGPT), `pi-cache-extension`
+  (`<loopsync home>/pi-agent/extensions/pi-opencode-go-cache`), and `claude-settings-unchanged`
+  (`$HOME/.claude/settings.json` mtime before and after the run). A missing binary is `skipped`;
+  `--offline` skips the spawn checks. Binaries come from `LOOPSYNC_{CLAUDE,CODEX,PI}_BIN`.
+  `ok` is false when a check is `fail` or `error`.
 - An open MCP server keeps the old loopsync version after `update` until its session restarts.
 - `.agents/skills/<name>/` — bundled agent skills installed by `loopsync init`, mirrored in
   `.claude/skills/`; commit them so worktree workers can load them.

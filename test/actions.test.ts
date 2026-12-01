@@ -49,6 +49,7 @@ describe("actions", () => {
       "stats",
       "profile",
       "config",
+      "doctor",
     ]);
     expect(getAction("probe")).toBeDefined();
     expect(getAction("missing")).toBeUndefined();

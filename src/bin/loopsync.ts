@@ -228,6 +228,11 @@ const SUBCOMMAND_USAGE: Record<string, string[]> = {
     "Usage: loopsync config get <key>",
     "       loopsync config set <key> <value>   (e.g. config set roles.builder.model deepseek-v5-flash)",
   ],
+  doctor: [
+    "loopsync doctor — Check harness OAuth, the Pi cache extension, and ~/.claude/settings.json.",
+    "",
+    "Usage: loopsync doctor [--offline]   (each check: pass | fail | blocked | skipped | error)",
+  ],
 };
 
 function commandUsage(action: RegistryAction): string {

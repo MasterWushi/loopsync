@@ -24,6 +24,7 @@ import { reportAction } from "./report.js";
 import { statsAction } from "./stats.js";
 import { profileAction } from "./profile.js";
 import { configAction } from "./config.js";
+import { doctorAction } from "./doctor.js";
 
 export type RegistryAction = ActionDefinition<z.ZodTypeAny, unknown>;
 
@@ -62,6 +63,7 @@ export const actions: readonly RegistryAction[] = [
   asRegistryAction(statsAction),
   asRegistryAction(profileAction),
   asRegistryAction(configAction),
+  asRegistryAction(doctorAction),
 ];
 
 export function getAction(name: string): RegistryAction | undefined {
