@@ -135,7 +135,6 @@ export const modelCatalogSchema = z
 export type ModelCatalog = z.infer<typeof modelCatalogSchema>;
 
 const CLAUDE_ENV_STRIP = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
-const CODEX_ENV_STRIP = ["OPENAI_API_KEY", "CODEX_API_KEY"];
 const BUILDER_MODEL = "deepseek-v4.1-flash";
 const BUILDER_PROVIDER = "opencode-go";
 
@@ -169,11 +168,10 @@ export function defaultRoles(): ResolvedRoles {
       fallback: [{ harness: "pi", model: BUILDER_MODEL, provider: BUILDER_PROVIDER }],
     },
     reviewer: {
-      harness: "codex",
-      model: "gpt-6.2-sol",
-      reasoningEffort: "high",
+      harness: "claude",
+      model: BUILDER_MODEL,
       auth: "oauth_cli",
-      envStrip: [...CODEX_ENV_STRIP],
+      envStrip: [...CLAUDE_ENV_STRIP],
       sandbox: "native_readonly",
       toolProfile: "reviewer_readonly",
       fallback: [{ harness: "pi", model: BUILDER_MODEL, provider: BUILDER_PROVIDER }],

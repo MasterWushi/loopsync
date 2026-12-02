@@ -102,8 +102,8 @@ describe("runPreflight", () => {
   it("probes each OAuth harness at most once across all roles", async () => {
     const roles = makeRoles({
       orchestrator: { harness: "claude" },
-      builder: { harness: "claude" },
-      reviewer: { harness: "codex" },
+      builder: { harness: "codex" },
+      reviewer: { harness: "claude" },
       explore: { harness: "pi" },
       deslop: { harness: "opencode" },
     });
@@ -119,8 +119,8 @@ describe("runPreflight", () => {
 
     expect(calls).toEqual(["claude", "codex"]);
     expect(map.get("role-orchestrator-oauth")?.detail).toBe("OAuth ok for claude.");
-    expect(map.get("role-builder-oauth")?.detail).toBe("OAuth ok for claude.");
-    expect(map.get("role-reviewer-oauth")?.detail).toBe("OAuth ok for codex.");
+    expect(map.get("role-builder-oauth")?.detail).toBe("OAuth ok for codex.");
+    expect(map.get("role-reviewer-oauth")?.detail).toBe("OAuth ok for claude.");
     expect(map.get("role-deslop-oauth")).toEqual({
       id: "role-deslop-oauth",
       verdict: "skipped",

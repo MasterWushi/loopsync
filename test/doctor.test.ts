@@ -241,6 +241,9 @@ describe("doctor", () => {
       "reviewer-session": "pass",
     });
     expect(result.checks.find((check) => check.id === "role-builder-model")?.detail).toContain("models.json");
+    // The default reviewer is a claude role now, so its binary and OAuth come from claude.
+    expect(result.checks.find((check) => check.id === "role-reviewer-binary")?.detail).toContain("claude found at");
+    expect(result.checks.find((check) => check.id === "role-reviewer-oauth")?.detail).toContain("claude uses OAuth");
     expect(result.ok).toBe(true);
   }, 20_000);
 

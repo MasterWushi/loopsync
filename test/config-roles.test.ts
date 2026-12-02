@@ -70,17 +70,21 @@ describe("resolveRoles", () => {
       { harness: "pi", model: "deepseek-v4.1-flash", provider: "opencode-go" },
     ]);
     expect(pick("reviewer")).toEqual({
-      harness: "codex",
-      model: "gpt-6.2-sol",
+      harness: "claude",
+      model: "deepseek-v4.1-flash",
       provider: undefined,
-      reasoningEffort: "high",
+      reasoningEffort: undefined,
     });
+    expect(result.roles.reviewer.toolProfile).toBe("reviewer_readonly");
+    expect(result.roles.reviewer.fallback).toEqual([
+      { harness: "pi", model: "deepseek-v4.1-flash", provider: "opencode-go" },
+    ]);
     for (const role of ["explore", "deslop"] as const) {
       expect(result.roles[role].harness).toBe("pi");
       expect(result.roles[role].model).toBe("deepseek-v4.1-flash");
     }
     expect(result.roles.orchestrator.envStrip).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
-    expect(result.roles.reviewer.envStrip).toEqual(["OPENAI_API_KEY", "CODEX_API_KEY"]);
+    expect(result.roles.reviewer.envStrip).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
     expect(Object.values(result.sources).every((source) => source === "default")).toBe(true);
     expect(result.activeProfile).toBeNull();
     expect(result.catalog).toBeNull();
@@ -131,7 +135,8 @@ describe("resolveRoles", () => {
     // Fields a higher layer leaves unset keep the lower layer's value.
     expect(result.roles.builder.provider).toBeUndefined();
     expect(result.roles.builder.toolProfile).toBe("builder_scoped");
-    expect(result.roles.reviewer.reasoningEffort).toBe("high");
+    expect(result.roles.reviewer.reasoningEffort).toBeUndefined();
+    expect(result.roles.reviewer.toolProfile).toBe("reviewer_readonly");
     expect(result.activeProfile).toBe("fast-go");
     expect(result.catalog?.models["from-config"]).toEqual({ contextWindow: 1 });
   });
