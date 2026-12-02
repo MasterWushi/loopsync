@@ -5,6 +5,13 @@ import { z } from "zod";
 import { defineAction, type ActionContext } from "./define-action.js";
 import { runVerify, type VerifyResult } from "./verify.js";
 import {
+  DEFAULT_MAX_RENDER_CHARS,
+  failureEnvelopeSchema,
+  failureEnvelopesFromReceipt,
+  renderFailureEnvelopes,
+  type FailureEnvelope,
+} from "../engine/envelopes.js";
+import {
   DEFAULT_LOOPSYNC_CONFIG,
   detectProject,
   loadLoopsyncConfig,
@@ -391,6 +398,19 @@ function tail(text: string, maxChars: number): string {
   return trimmed.length <= maxChars ? trimmed : trimmed.slice(trimmed.length - maxChars);
 }
 
+/** Failure envelopes from the previous candidate verification; empty when absent or invalid. */
+function parseFailureEnvelopes(text: string): FailureEnvelope[] {
+  if (!text.trim()) {
+    return [];
+  }
+  try {
+    const result = failureEnvelopeSchema.array().safeParse(JSON.parse(text));
+    return result.success ? result.data : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Stable failure hash: redact secrets and remove paths, timestamps and durations. */
 function hashText(text: string, cwd: string): string {
   const normalized = redactSecrets(text)
@@ -440,6 +460,7 @@ function workerRules(harness: HarnessName): string {
     "- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.",
     "- Never push, never switch branches, never reset, rebase, or amend.",
     workerVerifyRule(harness),
+    '- End your final message with one fenced ```json WorkerReport block: {"status": "done" | "partial" | "blocked", "summary": "<max 500 chars>", "changedFiles": ["<path>"], "notes": "<optional, max 1000 chars>"}.',
     "- Stop when `verify` passes and the task is complete.",
   ].join("\n");
 }
@@ -464,11 +485,11 @@ async function buildWorkerPrompt(options: {
 }): Promise<string> {
   const runDir = runDirectory(options.repoRoot, options.runId);
   const logDir = logsDir(options.repoRoot, options.runId);
-  const [agents, spec, previousWorkerLog, previousVerifyLog] = await Promise.all([
+  const [agents, spec, previousWorkerLog, previousVerifyJson] = await Promise.all([
     readOptional(join(options.candidatePath, "AGENTS.md")),
     readOptional(join(runDir, "SPEC.md")),
     readOptional(join(logDir, `wave-${options.wave}-${options.task.id}.log`)),
-    readOptional(join(logDir, `wave-${options.wave}-verify.log`)),
+    readOptional(join(logDir, `wave-${options.wave}-verify.json`)),
   ]);
 
   const sections: string[] = [workerRules(options.harness)];
@@ -509,9 +530,12 @@ async function buildWorkerPrompt(options: {
   if (workerTail) {
     dynamic.push("## Last worker output (tail)", workerTail);
   }
-  const verifyTail = tail(previousVerifyLog, 1600);
-  if (verifyTail) {
-    dynamic.push("## Last candidate verification failure (tail)", verifyTail);
+  const verifyFailures = renderFailureEnvelopes(
+    parseFailureEnvelopes(previousVerifyJson),
+    DEFAULT_MAX_RENDER_CHARS
+  );
+  if (verifyFailures) {
+    dynamic.push("## Last candidate verification failure", verifyFailures);
   }
   sections.push(dynamic.join("\n\n"));
 
@@ -1171,13 +1195,17 @@ async function writeVerifyFailureLog(
   if (receipt.drift.status === "conflicted") {
     lines.push(`## Drift\n${receipt.drift.conflictedFiles.join("\n")}`);
   }
-  if (lines.length === 0) {
-    lines.push(JSON.stringify(receipt, null, 2));
-  }
   const target = join(logsDir(repoRoot, runId), `wave-${wave}-verify.log`);
   const redacted = redactSecretsCounted(lines.join("\n\n"));
   await writeFileAtomic(target, `${redacted.text}\n`);
   await emitRedaction(telemetry, "wave.verify_log", redacted.count);
+
+  // Compact, typed failure envelopes for the next retry prompt (the .log stays for humans).
+  const envelopes = failureEnvelopesFromReceipt(receipt);
+  const jsonTarget = join(logsDir(repoRoot, runId), `wave-${wave}-verify.json`);
+  const redactedJson = redactSecretsCounted(`${JSON.stringify(envelopes, null, 2)}\n`);
+  await writeFileAtomic(jsonTarget, redactedJson.text);
+  await emitRedaction(telemetry, "wave.verify_json", redactedJson.count);
   return target;
 }
 

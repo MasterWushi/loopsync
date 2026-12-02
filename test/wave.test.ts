@@ -413,6 +413,58 @@ describe("wave action", () => {
     expect(verifyLog).toContain("fail");
   });
 
+  it("renders the retry prompt from compact wave-<n>-verify.json failure envelopes", async () => {
+    const failCmd = "echo 'Error: boom expected 1' >&2; exit 1";
+    const fixture = await setupRun(root, {
+      tasks: [{ id: "T1", title: "First" }],
+      tier1: [
+        // The marker is assembled at runtime so the check command string that appears in
+        // the launch argv (--allowedTools) never contains the marker itself.
+        { id: "pass-check", cmd: "node -e \"console.log('PASS'+'_OUTPUT_MARKER')\"", timeoutSec: 10, required: true },
+        { id: "fail-check", cmd: failCmd, timeoutSec: 10, required: true },
+      ],
+    });
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
+
+    const first = await runWave(fixture.repo, NO_WAIT);
+    expect(first.action).toBe("failed");
+
+    const envelopes = JSON.parse(
+      await readFile(join(logsDir(fixture.repo, RUN_ID), "wave-0-verify.json"), "utf8")
+    ) as Array<Record<string, unknown>>;
+    expect(envelopes).toHaveLength(1);
+    expect(envelopes[0]).toMatchObject({
+      source: "tier1",
+      checkId: "fail-check",
+      command: failCmd,
+      exitCode: 1,
+    });
+    const fullLogPath = envelopes[0]?.fullLogPath;
+    expect(typeof fullLogPath).toBe("string");
+
+    process.env.FAKE_ARGS_OUT = join(root, "args.txt");
+    process.env.FAKE_FILE = "extra.txt";
+    try {
+      const second = await runWave(fixture.repo, NO_WAIT);
+      expect(second.action).toBe("failed");
+      const prompt = await readFile(join(root, "args.txt"), "utf8");
+
+      expect(prompt).toContain("## Last candidate verification failure");
+      expect(prompt).toContain("tier1: fail-check");
+      expect(prompt).toContain(`command: ${failCmd}`);
+      expect(prompt).toContain("exit code: 1");
+      expect(prompt).toContain("Error: boom expected 1");
+      expect(prompt).toContain(`full log: ${fullLogPath as string}`);
+      // The passed check contributes nothing, and the raw receipt JSON is never echoed.
+      expect(prompt).not.toContain("pass-check");
+      expect(prompt).not.toContain("PASS_OUTPUT_MARKER");
+      expect(prompt).not.toContain('"tier1"');
+      expect(prompt).not.toContain('"passed"');
+    } finally {
+      delete process.env.FAKE_ARGS_OUT;
+    }
+  });
+
   it("aborts after three identical failure hashes", async () => {
     const fixture = await setupRun(root, {
       tasks: [{ id: "T1", title: "First" }],
