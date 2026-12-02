@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { redactSecrets } from "../guards/circuit-breaker.js";
 import type { VerificationReceipt } from "../state/store.js";
 
 /**
@@ -145,8 +146,14 @@ export function parseWorkerReport(stdout: string): ParseWorkerReportResult {
   }
 }
 
+/**
+ * Redact secrets before capping. A redaction marker is often longer than the
+ * token it replaces, so capping first could leave the line over
+ * {@link MAX_FAILURE_LINE_CHARS} after a later redaction pass and make the
+ * envelope fail {@link failureEnvelopeSchema}.
+ */
 function capLine(line: string): string {
-  return line.slice(0, MAX_FAILURE_LINE_CHARS);
+  return redactSecrets(line).slice(0, MAX_FAILURE_LINE_CHARS);
 }
 
 /**

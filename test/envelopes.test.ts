@@ -11,6 +11,7 @@ import {
   workerReportSchema,
 } from "../src/engine/envelopes.js";
 import { receiptSchema, type VerificationReceipt } from "../src/state/store.js";
+import { redactSecrets } from "../src/guards/circuit-breaker.js";
 
 const VALID_REPORT = {
   status: "done" as const,
@@ -290,6 +291,30 @@ describe("failureEnvelopesFromReceipt", () => {
     });
 
     expect(failureEnvelopesFromReceipt(receipt)).toEqual([]);
+  });
+});
+
+describe("failure line redaction", () => {
+  it("redacts before capping so a grown line still passes the envelope schema", () => {
+    // Each token is 17 chars and becomes a 24-char marker: 15 tokens keep the
+    // raw line under 300 chars but push the redacted line past the cap.
+    const secret = `sk-ant-${"A".repeat(10)}`;
+    const line = `error ${Array.from({ length: 15 }, () => secret).join(" ")}`;
+    expect(line.length).toBeLessThan(MAX_FAILURE_LINE_CHARS);
+    expect(redactSecrets(line).length).toBeGreaterThan(MAX_FAILURE_LINE_CHARS);
+
+    const receipt = makeReceipt({ tier1: [tier1Check({ excerpt: line })] });
+    const envelopes = failureEnvelopesFromReceipt(receipt);
+
+    expect(envelopes).toHaveLength(1);
+    expect(envelopes[0].failures.length).toBeGreaterThan(0);
+    for (const failure of envelopes[0].failures) {
+      expect(failure.length).toBeLessThanOrEqual(MAX_FAILURE_LINE_CHARS);
+      expect(failure).toContain("[REDACTED");
+      expect(failure).not.toContain(secret);
+    }
+    expect(failureEnvelopeSchema.safeParse(envelopes[0]).success).toBe(true);
+    expect(JSON.stringify(envelopes)).not.toContain("sk-ant-");
   });
 });
 
