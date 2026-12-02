@@ -11,6 +11,7 @@ import { getHarness } from "../src/harnesses/index.js";
 import type { HarnessLaunchOptions, HarnessResult } from "../src/harnesses/types.js";
 import { taskSchema, type Task } from "../src/state/store.js";
 import { createTelemetryContext } from "../src/telemetry/index.js";
+import type { TelemetryReceiver } from "../src/telemetry/receiver.js";
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
 
 function makeRole(overrides: Partial<RoleConfig> = {}): RoleConfig {
@@ -309,6 +310,44 @@ describe("wave builder launch fallback", () => {
       provider: "opencode-go",
       reasoningEffort: "minimal",
     });
+  });
+
+  it("passes claude telemetry launch fields only to a claude candidate", async () => {
+    const { repo, baseSha, entry } = await setupRepo();
+    const receiver: TelemetryReceiver = {
+      url: "http://127.0.0.1:4318",
+      port: 4318,
+      token: "test-token",
+      hookUrl: () => "http://127.0.0.1:4318/hook/T1/1",
+      transcripts: () => [],
+      exportErrors: () => 0,
+      flush: async () => {},
+      close: async () => {},
+    };
+    const claudeSeen: HarnessLaunchOptions[] = [];
+    vi.spyOn(getHarness("claude"), "launch").mockImplementation(async (options) => {
+      claudeSeen.push(options);
+      throw new Error("spawn claude ENOENT");
+    });
+    const piSeen: HarnessLaunchOptions[] = [];
+    vi.spyOn(getHarness("pi"), "launch").mockImplementation(async (options) => {
+      piSeen.push(options);
+      return succeed(options);
+    });
+
+    const outcome = await launchWorker(entry, {
+      ...launchOptions(repo, baseSha, [CLAUDE, PI]),
+      claudeTelemetry: { receiver, runDir: join(root, "run"), content: false },
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(claudeSeen[0]?.telemetryEnv).toMatchObject({
+      CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+      OTEL_EXPORTER_OTLP_ENDPOINT: receiver.url,
+    });
+    expect(claudeSeen[0]?.telemetrySettingsPath).toContain("T1-a1.settings.json");
+    expect(piSeen[0]).not.toHaveProperty("telemetryEnv");
+    expect(piSeen[0]).not.toHaveProperty("telemetrySettingsPath");
   });
 
   it("keeps the old single-candidate behavior when candidates are absent", async () => {

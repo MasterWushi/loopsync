@@ -480,7 +480,8 @@ async function runWorkerAttempt(
   try {
     launched = await launchWithFallback(candidates, (candidate) =>
       getHarness(candidate.harness).launch({
-        ...telemetryLaunch,
+        // Claude telemetry env and hooks are Claude-only; a pi/codex fallback must not see them.
+        ...(candidate.harness === "claude" ? telemetryLaunch : {}),
         cwd: entry.worktreePath,
         prompt: entry.prompt,
         mode: "work",
