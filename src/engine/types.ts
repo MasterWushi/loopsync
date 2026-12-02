@@ -1,7 +1,10 @@
 import { z } from "zod";
+import type { LoopsyncConfig } from "../adapters/detector.js";
+import type { RoleCapabilitiesResult } from "../config/builder-role.js";
 import { harnessNames, type HarnessName } from "../harnesses/index.js";
 import type { FreeMemReader } from "../scheduler/ram.js";
-import type { Task } from "../state/store.js";
+import type { RunState, Task, TasksJson } from "../state/store.js";
+import type { TelemetryContext } from "../telemetry/index.js";
 import type { startTelemetryReceiver, TelemetryReceiver } from "../telemetry/receiver.js";
 
 export const waveInputSchema = z
@@ -78,6 +81,48 @@ export interface WaveDeps {
   /** Free host RAM reader for the RAM scheduler. Defaults to `os.freemem`. */
   freeMem?: FreeMemReader;
 }
+
+/**
+ * Every value `executeWave` uses after the prepare step. `prepareWave` builds it once the
+ * run and candidate worktree are validated and the wave is ready to fan out.
+ */
+export interface PreparedWave {
+  runId: string;
+  repoRoot: string;
+  tasksJson: TasksJson;
+  state: RunState;
+  candidatePath: string;
+  inPlace: boolean;
+  candidateBranch: string;
+  preWaveSha: string;
+  config: LoopsyncConfig;
+  effectiveDeps: { staggerMs: number; delay: (ms: number) => Promise<void> };
+  /** Builder role after harness capability clamping, including its warnings. */
+  capped: RoleCapabilitiesResult;
+  builderIdentity: AttemptIdentity;
+  builderHarness: HarnessName;
+  model: string;
+  provider?: string;
+  runTelemetry: TelemetryContext;
+  waveTelemetry: TelemetryContext;
+  claudeTelemetryOn: boolean;
+  telemetryContent: boolean;
+  effectiveWorkers: number;
+  baseResult: Pick<WaveResult, "runId" | "harness" | "dryRun" | "effectiveWorkers" | "candidate">;
+  wave: number;
+  runnable: Task[];
+  startedAt: string;
+  deadline: number;
+  mcpConfigDir: string;
+  timeoutSec: number;
+  workerEntries: WorkerEntry[];
+  direct: boolean;
+}
+
+/** `prepareWave` either finished the wave early or handed off everything the rest needs. */
+export type PrepareWaveResult =
+  | { kind: "done"; result: WaveResult }
+  | { kind: "ready"; ctx: PreparedWave };
 
 /** Claude worker telemetry for one wave; present only for harness claude with telemetry on. */
 export interface ClaudeWorkerTelemetry {
