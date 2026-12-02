@@ -114,10 +114,18 @@ describe("doctor", () => {
       OPENAI_API_KEY: "sk-openai",
       CODEX_API_KEY: "sk-codex",
     });
-    expect(verdicts(result)).toEqual({
+    expect(verdicts(result)).toMatchObject({
       "claude-oauth": "pass",
       "codex-oauth": "pass",
       "pi-cache-extension": "pass",
+      "role-orchestrator-binary": "pass",
+      "role-orchestrator-oauth": "pass",
+      "role-builder-binary": "pass",
+      "role-builder-fallback-1-binary": "pass",
+      "role-builder-oauth": "pass",
+      "role-reviewer-oauth": "pass",
+      "role-explore-oauth": "skipped",
+      "reviewer-session": "pass",
       "claude-settings-unchanged": "skipped",
     });
     expect(result.ok).toBe(true);
@@ -191,18 +199,88 @@ describe("doctor", () => {
     expect(() => process.kill(pid, 0)).toThrow();
   }, 20_000);
 
-  it("skips checks whose binary is missing", async () => {
+  it("skips harness checks whose binary is missing and fails role binary checks", async () => {
     const s = await setup();
-    const result = await runDoctor({}, s.env);
-    expect(verdicts(result)).toEqual({
+    // Only the empty fake-bin directory on PATH, so no real harness can satisfy the role checks.
+    const result = await runDoctor({}, { ...s.env, PATH: s.bin });
+    expect(verdicts(result)).toMatchObject({
       "claude-oauth": "skipped",
       "codex-oauth": "skipped",
       "pi-cache-extension": "skipped",
+      "role-orchestrator-binary": "fail",
+      "role-orchestrator-oauth": "skipped",
+      "role-builder-binary": "fail",
+      "role-builder-fallback-1-binary": "fail",
+      "role-reviewer-binary": "fail",
+      "role-explore-binary": "fail",
       "claude-settings-unchanged": "skipped",
     });
-    expect(result.ok).toBe(true);
+    expect(result.ok).toBe(false);
     expectValidVerdicts(result);
   });
+
+  it("appends role preflight checks for the resolved roles", async () => {
+    const s = await setup();
+    await fakeClaude(s, '{"type":"system","subtype":"init","apiKeySource":"none"}');
+    await fakeCodex(s, "Logged in using ChatGPT");
+    await fakePi(s, true);
+    const result = await runDoctor({}, s.env);
+    expect(verdicts(result)).toMatchObject({
+      "role-orchestrator-binary": "pass",
+      "role-orchestrator-oauth": "pass",
+      "role-orchestrator-model": "skipped",
+      "role-builder-binary": "pass",
+      "role-builder-fallback-1-binary": "pass",
+      "role-builder-oauth": "pass",
+      "role-reviewer-binary": "pass",
+      "role-reviewer-fallback-1-binary": "pass",
+      "role-reviewer-oauth": "pass",
+      "role-explore-binary": "pass",
+      "role-explore-oauth": "skipped",
+      "role-deslop-binary": "pass",
+      "reviewer-session": "pass",
+    });
+    expect(result.checks.find((check) => check.id === "role-builder-model")?.detail).toContain("models.json");
+    expect(result.ok).toBe(true);
+  }, 20_000);
+
+  it("reports roles-resolve and skips role checks when role resolution fails", async () => {
+    const s = await setup();
+    await writeFile(join(s.home, "profiles.json"), JSON.stringify({ active: "missing", profiles: {} }), "utf8");
+    const result = await runDoctor({ offline: true }, s.env);
+    const resolveCheck = result.checks.find((check) => check.id === "roles-resolve");
+    expect(resolveCheck?.verdict).toBe("error");
+    expect(resolveCheck?.detail).toContain("missing");
+    expect(result.checks.filter((check) => check.id.startsWith("role-"))).toEqual([]);
+    expect(result.ok).toBe(false);
+    expectValidVerdicts(result);
+  });
+
+  it("reuses the doctor OAuth probes instead of probing again for the preflight", async () => {
+    const s = await setup();
+    const claudeRuns = join(s.dir, "claude-runs.txt");
+    const codexRuns = join(s.dir, "codex-runs.txt");
+    await writeScript(
+      join(s.bin, "claude"),
+      [
+        `printf 'run\\n' >> "${claudeRuns}"`,
+        `printf '%s\\n' '{"type":"system","subtype":"init","apiKeySource":"none"}'`,
+        "exec sleep 30",
+      ].join("\n")
+    );
+    await writeScript(
+      join(s.bin, "codex"),
+      [`printf 'run\\n' >> "${codexRuns}"`, "echo 'Logged in using ChatGPT'"].join("\n")
+    );
+    await fakePi(s, true);
+    const result = await runDoctor({}, s.env);
+    expect(verdicts(result)).toMatchObject({
+      "role-builder-oauth": "pass",
+      "role-reviewer-oauth": "pass",
+    });
+    expect((await readFile(claudeRuns, "utf8")).trim().split("\n")).toHaveLength(1);
+    expect((await readFile(codexRuns, "utf8")).trim().split("\n")).toHaveLength(1);
+  }, 20_000);
 
   it("finds bare binary names on PATH", async () => {
     const s = await setup();
@@ -254,11 +332,19 @@ describe("doctor", () => {
   it("runs from the CLI with --json", async () => {
     const s = await setup();
     await fakeClaude(s, '{"type":"system","subtype":"init","apiKeySource":"none"}');
+    await fakeCodex(s, "Logged in using ChatGPT");
+    await fakePi(s, true);
     const env = { ...s.env, PATH: `${s.bin}:${process.env.PATH ?? ""}`, LOOPSYNC_WORKER: "1" };
     const cli = (args: string[]) =>
       execFileAsync(process.execPath, [TSX, CLI, "doctor", ...args, "--json"], { env, cwd: s.dir });
     const passed = JSON.parse((await cli([])).stdout) as DoctorResult;
-    expect(verdicts(passed)).toMatchObject({ "claude-oauth": "pass", "codex-oauth": "skipped" });
+    expect(verdicts(passed)).toMatchObject({
+      "claude-oauth": "pass",
+      "codex-oauth": "pass",
+      "role-orchestrator-binary": "pass",
+      "role-reviewer-binary": "pass",
+      "reviewer-session": "pass",
+    });
     expectValidVerdicts(passed);
 
     const offline = JSON.parse((await cli(["--offline"])).stdout) as DoctorResult;

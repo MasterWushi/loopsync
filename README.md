@@ -41,12 +41,18 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 `--role <role>=<harness>:<model>[@<provider>][,fallback=<harness>:<model>[@<provider>]]`.
 The MCP `wave` tool takes the same values as `roles: string[]`.
 Precedence, highest first: CLI `--role`, repo `loopsync.json` `roles`, active profile, global
-config, and built-in defaults. The default builder is `pi` with `deepseek-v4.1-flash`.
+config, and built-in defaults. The default builder is `claude` with `deepseek-v4.1-flash`,
+falling back to `pi` with the same model.
 The `harness` input sets only the builder harness and loses to `--role builder=...`.
 `harness.model` still sets the builder model when repo `roles.builder.model` is absent.
 A Claude builder model stops the wave before any worker starts. A Claude harness with a
-non-Claude model is allowed. `wave` drops unsupported role fields, such as `reasoningEffort`,
-and reports a warning.
+non-Claude model is allowed. A resolved `reasoningEffort` reaches harnesses that support it;
+an unsupported value is dropped with a warning.
+
+Built-in profiles `claude-deepseek`, `pi-deepseek`, and `opus` ship in code. `loopsync profile use <name>`
+activates one, `loopsync profile list` shows them beside your own profiles, and a user profile with the
+same name wins. `loopsync doctor` also runs a role preflight: each role's harness binary, OAuth source,
+model catalog entry, and the reviewer's read-only session rule.
 
 `loopsync init` also installs the five bundled agent skills into `.agents/skills/` and mirrors
 them into `.claude/skills/` as relative symlinks (or copies the skill tree when symlinks are

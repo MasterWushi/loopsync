@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
+import { resolveRoles, type ResolveRolesResult } from "../config/roles.js";
 import { CLAUDE_ENV_STRIP } from "../harnesses/claude.js";
 import { CODEX_ENV_STRIP } from "../harnesses/codex.js";
 import { buildSpawnEnv } from "../harnesses/launch.js";
@@ -19,6 +20,7 @@ import {
   usesProcessGroups,
 } from "../harnesses/process-group.js";
 import type { HarnessCommand } from "../harnesses/types.js";
+import { runPreflight, type PreflightOauthResult } from "../roster/preflight.js";
 
 export const doctorVerdicts = ["pass", "fail", "blocked", "skipped", "error"] as const;
 export type DoctorVerdict = (typeof doctorVerdicts)[number];
@@ -326,15 +328,44 @@ export async function runDoctor(
   const before = await mtimeOf(settingsPath);
 
   const checks: DoctorCheck[] = [];
-  for (const check of [
-    () => checkClaude(env, offline, options),
-    () => checkCodex(env, offline, options),
-    () => checkPi(env),
-  ]) {
+  // Reuse the OAuth probes below for the role preflight; never probe a second time.
+  const oauthResults: Record<"claude" | "codex", PreflightOauthResult> = {
+    claude: { verdict: "error", detail: "The claude OAuth probe did not complete." },
+    codex: { verdict: "error", detail: "The codex OAuth probe did not complete." },
+  };
+  const harnessChecks: Array<["claude" | "codex" | "pi", () => Promise<DoctorCheck>]> = [
+    ["claude", () => checkClaude(env, offline, options)],
+    ["codex", () => checkCodex(env, offline, options)],
+    ["pi", () => checkPi(env)],
+  ];
+  for (const [harness, check] of harnessChecks) {
     try {
-      checks.push(await check());
+      const result = await check();
+      checks.push(result);
+      if (harness !== "pi") oauthResults[harness] = { verdict: result.verdict, detail: result.detail };
     } catch (error) {
       checks.push({ id: "unknown", verdict: "error", detail: errorMessage(error) });
+    }
+  }
+
+  // Role preflight: every resolved role's binary, OAuth source, model entry, and the
+  // reviewer session rule. Resolution failures become one check instead.
+  let resolved: ResolveRolesResult | undefined;
+  try {
+    resolved = await resolveRoles({ env });
+  } catch (error) {
+    checks.push({ id: "roles-resolve", verdict: "error", detail: errorMessage(error) });
+  }
+  if (resolved !== undefined) {
+    try {
+      checks.push(
+        ...(await runPreflight(resolved.roles, resolved.catalog, {
+          findBinary: (cmd) => findExecutable(cmd, env),
+          oauth: async (harness) => oauthResults[harness],
+        }))
+      );
+    } catch (error) {
+      checks.push({ id: "roles-preflight", verdict: "error", detail: errorMessage(error) });
     }
   }
 
@@ -358,7 +389,7 @@ export async function runDoctor(
 export const doctorAction = defineAction({
   name: "doctor",
   description:
-    "Check harness OAuth (claude, codex), the Pi cache extension, and that ~/.claude/settings.json is untouched (--offline skips spawns).",
+    "Check harness OAuth (claude, codex), the Pi cache extension, resolved role preflight (binaries, OAuth, models, reviewer session), and that ~/.claude/settings.json is untouched (--offline skips spawns).",
   inputSchema: doctorInputSchema,
   handler: async (input) => runDoctor(input),
 });
