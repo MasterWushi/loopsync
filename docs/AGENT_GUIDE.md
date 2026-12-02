@@ -56,8 +56,14 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   `exitCode`, `failureHash`, `failures` — up to 20 lines of at most 300 chars — `fullLogPath`).
   The next retry prompt's "Last candidate verification failure" section renders from those
   envelopes (capped at 1600 chars); passed checks and the full receipt JSON never appear.
-- `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
+- Engine review (`src/engine/steps/review.ts`): after a passing wave gate and unless
+  `review.mode` is `off`, the `reviewer` role runs in `plan` mode in a separate detached
+  worktree at the gated commit, with no builder context, over `SPEC.md` acceptance criteria,
+  the task list, and `git diff <base>..<gated sha>`. `shadow` (default) records the verdict and
+  never blocks; `gated` advances only on `approve`, otherwise it rolls back the candidate and
+  fails the wave's tasks with a `review:` reason. The verdict is stored in run state as
+  `engineReview`, on the wave result as `review`, and as the `review.verdict` telemetry event.
 - Run layouts (`state.json` `layout`; missing means `sibling`). `start` takes
   `layout: "auto" | "in-place" | "sibling"` (default `auto`).
   - `sibling` (default behavior): `start` creates the candidate worktree
@@ -75,10 +81,10 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
     worktrees `.loopsync/worktrees/<run-id>--<task>/` with their branches, and run refs.
 - `.loopsync/telemetry/<run-id>/` — local telemetry (`src/telemetry/`). `events.jsonl` (loopsync
   actions: `action.call`, `wave.*`, `attempt.*`, `verify.check`, `guard.trip`, `redaction`, `retry`,
-  `circuit.abort`, `judge.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`,
+  `circuit.abort`, `review.verdict`, `receipt.written`, `pr.open`, `land`, `clean`, `ci.result`,
   `telemetry.degraded`, `transcript.missing`; `wave.start` has `taskCount` and `attempts`, task id
   to attempt number) and
-  `outcomes.jsonl` (labels: `review`, `land`, `ci`, `judge_label`, `reverted`). Every record has `schema: 1`,
+  `outcomes.jsonl` (labels: `review`, `land`, `ci`, `reverted`). Every record has `schema: 1`,
   `ts`, `runId`, `kind`, and `taskId`, `attempt`, `wave`, `gitSha` when known. `attempt.end`
   always carries `envelope_valid` (boolean; false when the report is missing or invalid, including
   launch failures and empty output) and carries `envelopeClaimMismatch` (`claimedNotChanged`,

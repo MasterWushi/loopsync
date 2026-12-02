@@ -30,7 +30,7 @@
 * **Three-Tier Verification & System 1 Caveats:**
   * **Tier 1 (Deterministic):** `format:check → lint → typecheck → arch-boundaries → affected-tests → full-tests → build`.
   * **Tier 2 (Runtime/Visual — V2):** Headless Playwright CLI (`@playwright/cli`) ARIA snapshots (10x–100x smaller than raw HTML) + ephemeral server smoke tests. `loopsync preview --update-baseline` writes captured `<slug>.aria.yml` files to `verification.tier2.baselineDir` (default `.loopsync/baselines/tier2`), must resolve inside the repo, and skips ARIA-diff warnings for the routes it captures.
-  * **Tier 3 (Independent Evidence Judge — V2):** Fast single-forward-pass System 1 models (Cloudflare Clef/Cleric, Jev) grade acceptance criteria strictly against raw artifacts (`git diff`, exit codes, logs)—never the agent's narrative. Default to **shadow mode** (`.loopsync/judge-eval.jsonl`) until calibrated (Cohen's κ ≥ 0.75, False Pass Rate ≤ 2%), with confidence-gated fallback to a cross-family frontier model. Calibration labels come from `loopsync land` (successful land sets `humanPrOutcome: pass` for the landed head), `loopsync ci` (a final CI result sets `ciOutcome`), and `loopsync judge-label` (explicit human/CI labels, including rejected runs). `loopsync judge-report` uses `humanPrOutcome ?? ciOutcome`.
+  * **Tier 3 (Independent Engine Review — V2):** After a passing wave gate, `src/engine/steps/review.ts` runs the `reviewer` role (default `claude` + `deepseek-v4.1-flash`, tool profile `reviewer_readonly`, fallback `pi` + `deepseek-v4.1-flash` via `opencode-go`) in `plan` mode in a separate detached worktree at the gated commit, with no builder prompt, transcript, or session. The prompt is built only from `SPEC.md` acceptance criteria, the task list, and `git diff <base>..<gated sha>`, and the step returns per-criterion pass/fail plus a verdict (`approve | block | error | skipped`). `review.mode` is `off`, `shadow` (default: record the verdict, never block), or `gated` (only `approve` advances; any other verdict rolls back the candidate and fails the wave's tasks with a `review:` reason). The verdict is stored as `engineReview` in run state, as `review` on the wave result, and as the `review.verdict` telemetry event. The HTTP OpenAI-compatible evidence judge, `judge-label`, and `judge-report` were removed in P3b.
 
 ### Code-Enforced Git & `gh` CLI Safety Traps
 Every one of these traps MUST be prevented in code:
@@ -67,7 +67,7 @@ loopsync/
 │   │   └── pr.ts
 │   ├── adapters/
 │   │   ├── detector.ts           # Zero-config ecosystem detector + loopsync.json loader
-│   │   └── types.ts              # ProjectAdapter & EvidenceJudge interfaces
+│   │   └── types.ts              # ProjectAdapter interfaces
 │   ├── git/
 │   │   ├── drift.ts              # Side-effect-free git merge-tree --write-tree
 │   │   ├── worktree.ts           # Isolated worktree creation, zdiff3/rerere setup, cleanup
@@ -238,7 +238,7 @@ Other files in the same directory:
 | `retry` | `wave` failure handling | `failureHash`, `nextAttempt`, `maxRetries` |
 | `circuit.abort` | `wave` | `reason`: `identical_failure_hash` or `max_retries` (adds `failureHash` or `attempts`, and `maxRetries`), or `deadline` (adds `maxRunWallClockSec`, `taskIds`) |
 | `verify.check` | `verify`, per Tier 1 check | `checkId`, `required`, `durationMs`, `exitCode`, `passed`, `passedWithBaseline`, `failureHash` (or `null`), `attempts` (each run: `exitCode`, `passed`, `durationMs`, `failureHash`, `fullLogPath`), `flaky`, `mode` (`quick` or `full`), `changedFileCount` (or `null`), `fullReason` (or `null`) |
-| `judge.verdict` | `verify`, when Tier 3 runs | `mode`, `model`, `verdict`, `confidence`, `latencyMs`, `estimatedCostUsd`, `criteria` |
+| `review.verdict` | `wave`, when the engine review step runs | `mode`, `verdict`, `sha`, `harness`, `model`, `criteria`, `summary` |
 | `receipt.written` | `verify` | `sha`, `passed` |
 | `pr.open` | `pr` | `pr`, `url`, `created`, `branch`, `base`, `sha` |
 | `land` | `land` | `landedSha`, `baseBranch`, `rebased`, `verifyPassed` (when verify ran), `allowIncompleteTasks: true` and `incompleteTasks` (task ids) when the incomplete-task override was used |
@@ -252,7 +252,6 @@ Other files in the same directory:
 | `review` | `land` | `passed`, `reviewer`, `summary` |
 | `land` | `land` | `landedSha`, `baseBranch` |
 | `ci` | `ci`, only for a final conclusion | `conclusion`, `pr`, `sha` |
-| `judge_label` | `judge-label`; `land` when it labels Tier 3 records | `label`, `source`, `sha` (when given), `labeled`. From `land`: `label: "pass"`, `source: "human"`, `sha` is the landed SHA. |
 | `reverted` | `stats` revert check | `landedSha`, `revertSha` (the commit whose message contains `This reverts commit <landedSha>`), `ref` (default branch, else `HEAD`). At most one per landed SHA. |
 
 **Claude worker capture.** Only for `wave` with harness `claude` and `telemetry.enabled` not `false`. The frozen harnesses (Codex, Pi, OpenCode) get no telemetry argv or env.
@@ -703,4 +702,4 @@ Write tests covering:
 ## 6. Explicitly Deferred (Do NOT Build in MVP)
 
 * **V1 (Next):** Parallel multi-worker wave fan-out with 5-second cache stagger, full GraphQL PR review thread ingestion (`-F pr=<N>`), CI failure log ingestion + single infra rerun, Pi and OpenCode harness adapters, `.loopsync/baseline.json` brownfield debt subtraction, `LOOPS.md` runner, and dynamic TypeScript `ProjectAdapter` plugin loading.
-* **V2 (Later):** Tier 2 `@playwright/cli` ARIA snapshot diffing + `gh pr edit --attach`, System 1 log extraction / tool pruning (Cloudflare Cleric / Clef Flash), and Tier 3 Evidence Judge in shadow mode (`.loopsync/judge-eval.jsonl` + `loopsync judge-report`).
+* **V2 (Later):** Tier 2 `@playwright/cli` ARIA snapshot diffing + `gh pr edit --attach`, System 1 log extraction / tool pruning (Cloudflare Cleric / Clef Flash), and the engine review step (`review.mode: off|shadow|gated`, `review.verdict` telemetry). The HTTP evidence judge (`.loopsync/judge-eval.jsonl`, `loopsync judge-report`) was removed in P3b.

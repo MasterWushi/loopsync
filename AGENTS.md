@@ -10,7 +10,8 @@ This file is a table of contents. Keep it at 120 lines or fewer; put detail in `
 
 Claude Code, Codex, Pi, and OpenCode are all supported harnesses. Default roles follow
 `docs/MASTER_SPEC.md` §2: orchestrator `claude`, builder `pi` (fallback `opencode`),
-reviewer `codex` (fallback `pi`).
+reviewer `claude` with `deepseek-v4.1-flash` (fallback `pi` with the same model via
+`opencode-go`).
 
 ## Hard rules from docs/MASTER_SPEC.md
 
@@ -37,7 +38,8 @@ reviewer `codex` (fallback `pi`).
 ## Scope
 
 The Weekend MVP (spec §5) and V1 (spec §6, `docs/V1_DESIGN.md`) are done. V2 Tier 2 preview,
-Tier 3 shadow judge, log extraction, and tool pruning are built. All V2 config is opt-in.
+the engine review step (`review.mode`: `off` | `shadow` | `gated`, default `shadow`), log
+extraction, and tool pruning are built. V2 config is optional.
 Next work follows the milestones in `docs/MASTER_SPEC.md` §9.
 
 ## Layout
@@ -45,14 +47,14 @@ Next work follows the milestones in `docs/MASTER_SPEC.md` §9.
 ```text
 src/bin/          CLI (loopsync.ts) and MCP stdio server (loopsync-mcp.ts)
 src/actions/      defineAction + one file per primitive; registry.ts exports all
-src/engine/       wave step graph (graph.ts: prepare → build → integrate → gate → receipt),
-                  steps/*.ts, repair.ts (failure hashes, retry decisions, saved refs),
-                  prompt.ts, envelopes.ts, types.ts, util.ts
+src/engine/       wave step graph (graph.ts: prepare → build → integrate → gate → review → receipt),
+                  steps/*.ts (review.ts is the post-gate engine review), repair.ts (failure hashes,
+                  retry decisions, saved refs), prompt.ts, envelopes.ts, types.ts, util.ts
 src/update/       self-update cache, releases, lock, build/smoke test, state
 src/adapters/     ecosystem detector, loopsync.json/yaml loader, shared types
 src/git/          drift (merge-tree), worktree lifecycle, gh wrapper
 src/verify/       Tier 1 runner, loud truncation, failure hashing; tier2.ts (preview),
-                  judge.ts (Tier 3), extractor.ts + chat-completion.ts (System 1 calls)
+                  extractor.ts + chat-completion.ts (System 1 calls)
 src/guards/       circuit breakers, protected-path diff guard, secret redactor
 src/harnesses/    Claude Code, Codex, Pi, OpenCode launchers; tool-pruner.ts, skills.ts
 src/state/        .loopsync/runs/<id>/ state, tasks.json, receipts, EXECUTION.md render
@@ -98,7 +100,7 @@ never pushes. After it succeeds, ask the user before `git push origin main v<ver
 ## Runtime state in consumer repos
 
 loopsync keeps run state under `.loopsync/` (always gitignored): `runs/<run-id>/`,
-`worktrees/<run-id>/`, `telemetry/<run-id>/`, and `judge-eval.jsonl`. A machine-wide repo
+`worktrees/<run-id>/`, and `telemetry/<run-id>/`. A machine-wide repo
 registry lives at `$LOOPSYNC_HOME/repos.json` (default `~/.local/share/loopsync`). Bundled skills
 install to `.agents/skills/<name>/`, mirrored in `.claude/skills/`. Full detail (tasks.json fields,
 land gate, Tier 1 retries, saved worker refs, telemetry streams, identity hashing, registry):

@@ -8,7 +8,7 @@ durable on-disk state, and GitHub lifecycle automation.
 Claude Code is the only supported harness. The Codex CLI, Pi, and OpenCode harnesses are frozen:
 they still work and stay tested, but they are experimental and get no new features.
 
-Status: **Weekend MVP done; V1 built; V2 verification tiers (Tier 2 preview, Tier 3 shadow judge) built.** See [`docs/BUILD_SPEC.md`](docs/BUILD_SPEC.md) and [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md).
+Status: **Weekend MVP done; V1 built; V2 verification tiers (Tier 2 preview, engine review step) built.** See [`docs/BUILD_SPEC.md`](docs/BUILD_SPEC.md) and [`docs/V1_DESIGN.md`](docs/V1_DESIGN.md).
 
 ## Primitives
 
@@ -31,8 +31,6 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 | `loopsync ci --run-id <id> [--rerun-infra]` | Fetch failed CI logs; rerun infra failures once |
 | `loopsync receipt [--sha <sha>] [--wave <n>]` | Show a past verification receipt as a Markdown table |
 | `loopsync preview [--update-baseline]` | Tier 2: start the preview server, capture ARIA snapshots, screenshots, console errors; `--update-baseline` writes ARIA baselines |
-| `loopsync judge-report` | Tier 3: compute judge calibration metrics and cutover readiness |
-| `loopsync judge-label --run-id <id> --outcome pass\|fail [--source human\|ci] [--sha <sha>]` | Tier 3: label eval records for calibration |
 | `loopsync baseline [--ref <base>]` | Record existing Tier 1 failures so `verify` subtracts them |
 | `loopsync loops list` / `loops run <name>` | Run the issue loops defined in `LOOPS.md` |
 | `loopsync task list` / `add` / `set` / `retry` / `budget` | List, add, edit, retry, or budget a run's `tasks.json` |
@@ -42,7 +40,9 @@ Each one is exposed as a CLI subcommand and as an MCP tool.
 The MCP `wave` tool takes the same values as `roles: string[]`.
 Precedence, highest first: CLI `--role`, repo `loopsync.json` `roles`, active profile, global
 config, and built-in defaults. The default builder is `claude` with `deepseek-v4.1-flash`,
-falling back to `pi` with the same model.
+falling back to `pi` with the same model. The default reviewer is `claude` with
+`deepseek-v4.1-flash` and tool profile `reviewer_readonly`, falling back to `pi` with the same
+model via `opencode-go`.
 The `harness` input sets only the builder harness and loses to `--role builder=...`.
 `harness.model` still sets the builder model when repo `roles.builder.model` is absent.
 A Claude builder model stops the wave before any worker starts. A Claude harness with a
@@ -252,23 +252,26 @@ harness. There is no turn cap.
 
 ## V2 verification
 
-All V2 sections in `loopsync.json` are optional and disabled by default:
+All V2 sections in `loopsync.json` are optional; `review.mode` defaults to `shadow` and the
+rest are disabled by default:
 
 | Key | Purpose |
 | :--- | :--- |
 | `wave.fanoutStaggerMs` | Delay between worker starts (default `5000`) so worker 1 warms the prompt cache |
 | `verification.tier2` | Preview server + `playwright-cli` captures (`previewCmd`, `readyUrl`, `routes`, `capture`) |
-| `verification.tier3` | OpenAI-compatible evidence judge (`baseUrl`, `model`, `apiKeyEnv`, `mode: shadow\|gated`) |
+| `review.mode` | Engine review after a passing wave gate: `off`, `shadow` (default; records the verdict, never blocks), or `gated` (only `approve` advances) |
 | `verification.extractor` | System 1 failure extraction for logs over `toolOutputMaxChars` |
 | `harness.toolPruning` | Router that selects relevant `customTools` for each worker when there are more than `threshold`; selected servers come from `mcpServers` or `.mcp.json` |
 
-Tier 3 runs in `shadow` mode by default: it logs to `.loopsync/judge-eval.jsonl` and never blocks.
-It can never pass a failing Tier 1 check.
+After a passing wave gate, the engine review step runs the `reviewer` role in a new read-only
+(`plan` mode) session with none of the builder's context. It works in a separate detached
+worktree at the gated commit and reads only `SPEC.md` acceptance criteria, the task list, and
+`git diff <base>..<gated sha>`, then returns per-criterion pass/fail plus a verdict.
 
-`verify` appends each eval record with null calibration labels. `land` labels a successful land
-as `humanPrOutcome: pass` for the landed head; `ci` labels `ciOutcome` as `pass` or `fail` when
-CI is final for the branch head; `judge-label` writes explicit labels, including rejected runs
-that never land. `judge-report` reads `humanPrOutcome ?? ciOutcome` as the calibration label.
+`review.mode` defaults to `shadow`, which records the verdict and never blocks. `gated` advances
+only on `approve`; any other verdict rolls back the candidate and fails the wave's tasks with a
+`review:` reason. `off` skips the step. The verdict is stored in run state as `engineReview`, on
+the wave result as `review`, and in telemetry as the `review.verdict` event.
 
 `loopsync preview --update-baseline` copies each captured `<slug>.aria.yml` into
 `verification.tier2.baselineDir` (default `.loopsync/baselines/tier2`) and skips ARIA-diff
