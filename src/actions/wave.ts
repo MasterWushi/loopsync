@@ -36,12 +36,10 @@ import {
   redactSecrets,
   redactSecretsCounted,
 } from "../guards/circuit-breaker.js";
-import { deriveWorkerCommandTools } from "../harnesses/claude.js";
 import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
 import { effectiveWorkerCount, type FreeMemReader } from "../scheduler/ram.js";
 import { applyHarnessCapabilities, resolveBuilderRole } from "../config/builder-role.js";
 import { parseRoleArgs } from "../config/role-args.js";
-import { workerVerifyRule } from "../harnesses/mcp.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
 import type { HarnessCommand, HarnessResult } from "../harnesses/types.js";
 import {
@@ -445,7 +443,7 @@ function assertSafeTaskId(taskId: string): void {
 }
 
 /** Static worker contract; part of the cache-stable prompt prefix (no ids, no timestamps). */
-function workerRules(harness: HarnessName): string {
+function workerRules(): string {
   return [
     "# loopsync worker rules",
     "- You run inside an isolated git worktree. Work only in the current directory.",
@@ -453,12 +451,11 @@ function workerRules(harness: HarnessName): string {
     "- Read the task's `context` ranges first. Do not read whole files to find them.",
     "- Use Grep/Glob or `rg` with targeted line ranges, not whole-file reads.",
     "- Make the first edit early and iterate; do not spend the attempt only exploring.",
-    "- Run the project's check commands directly for fast feedback before calling `verify`.",
+    "- Do not run tests, typechecks, builds, or `loopsync verify`. loopsync runs the checks after you exit and returns any failures on the next attempt.",
     "- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.",
     "- Never push, never switch branches, never reset, rebase, or amend.",
-    workerVerifyRule(harness),
     '- End your final message with one fenced ```json WorkerReport block: {"status": "done" | "partial" | "blocked", "summary": "<max 500 chars>", "changedFiles": ["<path>"], "notes": "<optional, max 1000 chars>"}.',
-    "- Stop when `verify` passes and the task is complete.",
+    "- When your edits are complete, emit the WorkerReport and exit.",
   ].join("\n");
 }
 
@@ -489,7 +486,7 @@ async function buildWorkerPrompt(options: {
     readOptional(join(logDir, `wave-${options.wave}-verify.json`)),
   ]);
 
-  const sections: string[] = [workerRules(options.harness)];
+  const sections: string[] = [workerRules()];
   if (agents.trim()) {
     sections.push(agents.trim());
   }
@@ -1002,10 +999,7 @@ async function runWorkerAttempt(
       mcpConfigDir: options.mcpConfigDir,
       logPath: entry.logPath,
       inheritUserSettings: options.config.harness.inheritUserSettings,
-      extraAllowedTools: [
-        ...pruned.tools,
-        ...deriveWorkerCommandTools(options.config.verification.tier1),
-      ],
+      extraAllowedTools: pruned.tools,
       extraMcpServers: pruned.servers,
       model: options.model,
       ...(options.provider ? { provider: options.provider } : {}),
@@ -1576,10 +1570,7 @@ export async function executeWave(
           mcpConfigDir: workerMcpConfigDir(mcpConfigDir, entry.task.id),
           logPath: entry.logPath,
           inheritUserSettings: config.harness.inheritUserSettings,
-          extraAllowedTools: [
-            ...pruned.tools,
-            ...deriveWorkerCommandTools(config.verification.tier1),
-          ],
+          extraAllowedTools: pruned.tools,
           extraMcpServers: pruned.servers,
           ...(model ? { model } : {}),
           // The plan shows the settings path; the token exists only in a live wave's env.

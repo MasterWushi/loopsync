@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { HarnessName } from "./types.js";
 
 /** A stdio MCP server definition in the Claude Code config shape. */
 export interface StdioMcpServer {
@@ -65,9 +64,9 @@ export function defaultMcpServerCommand(): { command: string; args: string[] } {
 }
 
 /**
- * Command that runs the loopsync CLI `verify` from this same build. Workers on harnesses with
- * no per-launch MCP config (Pi) run it in their shell. Same dev/built resolution as the MCP
- * server, and the same cwd semantics: `verify` reads the run from the working directory.
+ * Command that runs the loopsync CLI `verify` from this same build. Same dev/built resolution
+ * as the MCP server, and the same cwd semantics: `verify` reads the run from the working
+ * directory. Workers do not run it themselves; loopsync verifies after each worker exits.
  */
 export function loopsyncCliVerifyCommand(): string {
   const builtCli = fileURLToPath(new URL("../bin/loopsync.js", import.meta.url));
@@ -176,16 +175,4 @@ export function opencodeConfigContent(extraServers?: McpServerDefinitions): stri
     };
   }
   return JSON.stringify({ mcp }) ?? "{}";
-}
-
-/**
- * The one worker rule line that says how to verify. It stays in the cache-stable prompt
- * prefix: it contains no run ids or timestamps. Harnesses that launch with loopsync's MCP
- * server use the `verify` tool; Pi reads MCP only from config files, so it runs the CLI.
- */
-export function workerVerifyRule(harness: HarnessName): string {
-  if (harness === "pi") {
-    return `- To run the project's checks, run \`${loopsyncCliVerifyCommand()}\` in your shell (no arguments).`;
-  }
-  return "- To run the project's checks, call the loopsync `verify` MCP tool (no arguments). Shell commands may be denied.";
 }

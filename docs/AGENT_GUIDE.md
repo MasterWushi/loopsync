@@ -43,9 +43,12 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   commits before the worker starts (the prompt says so; on conflict the worker starts clean and
   the prompt names the ref). Commits rejected for protected paths are kept but never reused.
   `clean` and `land` delete `refs/loopsync/<runId>/*`.
-- Worker report and typed verify failures: worker rules ask each worker to end its final message
-  with one fenced `json` WorkerReport — `{"status": "done" | "partial" | "blocked", "summary":
-  "<max 500 chars>", "changedFiles": ["<path>"], "notes": "<optional, max 1000 chars>"}`.
+- Worker report and typed verify failures: workers edit files, emit the WorkerReport, and exit;
+  they do not run tests, typechecks, builds, or `loopsync verify` themselves (loopsync's Tier 1
+  gate verifies after each worker exits and returns failures on the next attempt). Worker rules
+  ask each worker to end its final message with one fenced `json` WorkerReport —
+  `{"status": "done" | "partial" | "blocked", "summary": "<max 500 chars>", "changedFiles":
+  ["<path>"], "notes": "<optional, max 1000 chars>"}`.
   `parseWorkerReport` (`src/engine/envelopes.ts`) takes the last fenced `json` block, else the last
   balanced top-level JSON object, from the worker stdout and never throws. Tolerant mode: a missing
   or invalid report does not change an attempt's outcome, retry count, or failure hash.

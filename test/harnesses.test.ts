@@ -5,18 +5,10 @@ import {
   DEFAULT_LOOPSYNC_CONFIG,
   loopsyncConfigSchema,
 } from "../src/adapters/detector.js";
-import {
-  buildClaudeArgv,
-  deriveWorkerCommandTools,
-  writeClaudeMcpConfig,
-} from "../src/harnesses/claude.js";
+import { buildClaudeArgv, writeClaudeMcpConfig } from "../src/harnesses/claude.js";
 import { buildCodexArgv } from "../src/harnesses/codex.js";
 import { getHarness } from "../src/harnesses/index.js";
-import {
-  defaultMcpServerCommand,
-  loopsyncCliVerifyCommand,
-  workerVerifyRule,
-} from "../src/harnesses/mcp.js";
+import { defaultMcpServerCommand } from "../src/harnesses/mcp.js";
 import { buildOpencodeArgv } from "../src/harnesses/opencode.js";
 import { buildPiArgv } from "../src/harnesses/pi.js";
 import { makeTempDir, removeTempDir } from "./helpers.js";
@@ -65,23 +57,6 @@ describe("harness launchers", () => {
       "--verbose",
       "--max-budget-usd",
       "2.5",
-    ]);
-  });
-
-  it("derives worker Bash rules from the Tier 1 checks", () => {
-    expect(
-      deriveWorkerCommandTools([
-        { cmd: "npm run lint" },
-        { cmd: "pnpm test --run", quick: "npx vitest related --run {changedFiles}" },
-        { cmd: "pnpm exec tsc --noEmit" },
-        { cmd: "true" },
-      ])
-    ).toEqual([
-      "Bash(npm run lint:*)",
-      "Bash(pnpm test --run:*)",
-      "Bash(npx vitest:*)",
-      "Bash(pnpm exec tsc:*)",
-      "Bash(true:*)",
     ]);
   });
 
@@ -533,20 +508,5 @@ describe("harness isolation from user settings", () => {
     });
     expect(inherited.env?.OPENCODE_DISABLE_CLAUDE_CODE).toBeUndefined();
     expect(inherited.env?.OPENCODE_CONFIG_CONTENT).toContain('"loopsync"');
-  });
-});
-
-describe("worker verify instructions", () => {
-  it("uses the CLI rule for Pi and the MCP tool rule for MCP harnesses", () => {
-    const pi = workerVerifyRule("pi");
-    expect(pi).toContain(loopsyncCliVerifyCommand());
-    expect(pi).not.toContain("MCP tool");
-    for (const harness of ["claude", "codex", "opencode"] as const) {
-      expect(workerVerifyRule(harness)).toContain("loopsync `verify` MCP tool");
-    }
-  });
-
-  it("builds a CLI verify command that ends in verify", () => {
-    expect(loopsyncCliVerifyCommand()).toMatch(/ verify$/);
   });
 });

@@ -66,8 +66,8 @@ export function resolvePiLoopSkill(): string | undefined {
  *
  * Pi reads MCP servers only from its agent dir `mcp.json` and a trusted project `.pi/mcp.json`,
  * and `--no-mcp` disables them, so this harness cannot add loopsync's server per launch and
- * never writes MCP files. Pi workers verify through the CLI command in their prompt instead
- * (see `workerVerifyRule` in `mcp.ts`).
+ * never writes MCP files. Workers do not run checks themselves on any harness; loopsync's
+ * Tier 1 gate verifies after each worker exits.
  */
 export function buildPiArgv(options: PiLaunchOptions): string[] {
   const isolate = options.inheritUserSettings !== true;

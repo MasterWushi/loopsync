@@ -70,51 +70,6 @@ export const CLAUDE_WORKER_ALLOWED_TOOLS = [
   ...CORE_LOOPSYNC_TOOLS,
 ] as const;
 
-/** Prompt-equivalent command prefix, suitable for a Claude Code `Bash(<prefix>:*)` rule. */
-function commandPrefix(command: string | undefined): string {
-  const text = command?.split("{")[0]?.trim() ?? "";
-  if (!text) {
-    return "";
-  }
-  const words = text.split(/\s+/);
-  const [first, second, third] = words;
-  if ((first === "npx" || first === "bunx") && second) {
-    return `${first} ${second}`;
-  }
-  if (
-    (first === "pnpm" || first === "npm" || first === "yarn") &&
-    (second === "exec" || second === "dlx") &&
-    third
-  ) {
-    return `${first} ${second} ${third}`;
-  }
-  return text;
-}
-
-/**
- * Claude `Bash(...)` rules for the repo's own Tier 1 commands, so a worker can run the
- * checks directly for fast feedback. Quick commands are cut at `{changedFiles}`, and
- * `npx`/`pnpm exec`/`bunx` wrappers keep only the wrapped binary.
- */
-export function deriveWorkerCommandTools(
-  checks: ReadonlyArray<{ cmd: string; quick?: string }>
-): string[] {
-  const tools: string[] = [];
-  for (const check of checks) {
-    for (const command of [check.cmd, check.quick]) {
-      const prefix = commandPrefix(command);
-      if (!prefix) {
-        continue;
-      }
-      const tool = `Bash(${prefix}:*)`;
-      if (!tools.includes(tool)) {
-        tools.push(tool);
-      }
-    }
-  }
-  return tools;
-}
-
 /**
  * Write a temporary MCP config that points Claude Code at the loopsync stdio server
  * plus the MCP servers of the pruned custom tools. The file is private (0600) because

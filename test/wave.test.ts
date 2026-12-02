@@ -11,7 +11,6 @@ import {
   type WorkerEntry,
 } from "../src/actions/wave.js";
 import { createWorktree } from "../src/git/worktree.js";
-import { loopsyncCliVerifyCommand } from "../src/harnesses/mcp.js";
 import type { Tier1Check } from "../src/adapters/detector.js";
 import {
   logsDir,
@@ -615,13 +614,15 @@ describe("wave action", () => {
     expect(after.startedAt).toBe(startedAt);
   });
 
-  it("--dry-run gives Pi workers the CLI verify rule", async () => {
+  it("--dry-run gives Pi workers rules that tell them not to run checks", async () => {
     const fixture = await setupRun(root, { tasks: [{ id: "T1", title: "First" }] });
     const input = waveInputSchema.parse({ runId: RUN_ID, harness: "pi", dryRun: true });
     const result = await waveAction.handler(input, { repoRoot: fixture.repo });
 
     const prompt = result.plan[0]?.argv.args.at(-1) ?? "";
-    expect(prompt).toContain(loopsyncCliVerifyCommand());
+    expect(prompt).toContain("Do not run tests, typechecks, builds, or `loopsync verify`.");
+    expect(prompt).toContain("emit the WorkerReport and exit");
+    expect(prompt).not.toContain("Run the project's check commands");
     expect(prompt).not.toContain("MCP tool");
   });
 
@@ -645,17 +646,28 @@ describe("wave action", () => {
     expect(prompt).toContain("Make the first edit early and iterate");
   });
 
-  it("--dry-run gives Claude workers the Tier 1 check commands", async () => {
+  it("--dry-run gives Claude workers no Bash rules for the Tier 1 check commands", async () => {
     const fixture = await setupRun(root, {
       tasks: [{ id: "T1", title: "First" }],
-      tier1: [{ id: "typecheck", cmd: "npm run typecheck", timeoutSec: 10, required: true }],
+      tier1: [
+        { id: "typecheck", cmd: "npm run typecheck", timeoutSec: 10, required: true },
+        {
+          id: "test",
+          cmd: "npm run test",
+          quick: "npx vitest related --run {changedFiles}",
+          timeoutSec: 10,
+          required: true,
+        },
+      ],
     });
     const input = waveInputSchema.parse({ runId: RUN_ID, harness: "claude", dryRun: true });
     const result = await waveAction.handler(input, { repoRoot: fixture.repo });
 
     const args = result.plan[0]?.argv.args ?? [];
     const allowed = (args[args.indexOf("--allowedTools") + 1] ?? "").split(",");
-    expect(allowed).toContain("Bash(npm run typecheck:*)");
+    for (const command of ["npm run typecheck", "npm run test", "npx vitest related --run"]) {
+      expect(allowed.filter((tool) => tool.startsWith(`Bash(${command}`))).toEqual([]);
+    }
     expect(allowed).toContain("Bash(rg:*)");
   });
 
