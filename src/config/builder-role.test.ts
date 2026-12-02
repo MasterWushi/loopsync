@@ -40,10 +40,12 @@ describe("resolveBuilderRole", () => {
     const { env } = await tempHome();
     const { role, source } = await resolveBuilderRole({ env });
     expect(role).toMatchObject({
-      harness: "pi",
+      harness: "claude",
       model: "deepseek-v4.1-flash",
-      provider: "opencode-go",
+      toolProfile: "builder_scoped",
+      fallback: [{ harness: "pi", model: "deepseek-v4.1-flash", provider: "opencode-go" }],
     });
+    expect(role.provider).toBeUndefined();
     expect(source).toBe("default");
   });
 
@@ -71,7 +73,8 @@ describe("resolveBuilderRole", () => {
       repoRoles: { builder: { harness: "opencode" } },
       harnessModel: "glm-5.3",
     });
-    expect(role).toMatchObject({ harness: "opencode", model: "glm-5.3", provider: "opencode-go" });
+    expect(role).toMatchObject({ harness: "opencode", model: "glm-5.3" });
+    expect(role.provider).toBeUndefined();
     expect(source).toBe("repo");
   });
 
@@ -99,8 +102,8 @@ describe("resolveBuilderRole", () => {
     expect(input.role).toMatchObject({
       harness: "opencode",
       model: "deepseek-v4.1-flash",
-      provider: "opencode-go",
     });
+    expect(input.role.provider).toBeUndefined();
 
     const overRepo = await resolveBuilderRole({
       env,
@@ -196,7 +199,8 @@ describe("isClaudeModel", () => {
 
 describe("applyHarnessCapabilities", () => {
   it("drops reasoningEffort the harness does not support and warns once", () => {
-    const role = workerRole({ reasoningEffort: "high" });
+    // "ultra" is not in pi's allowed list either way, so this stays a dropped value.
+    const role = workerRole({ reasoningEffort: "ultra" });
     const result = applyHarnessCapabilities(role, PI_CAPABILITIES);
     expect(result.role.reasoningEffort).toBeUndefined();
     expect(result.role.model).toBe("deepseek-v4.1-flash");
@@ -204,7 +208,7 @@ describe("applyHarnessCapabilities", () => {
     expect(result.warnings[0]).toMatch(/reasoningEffort/);
     expect(result.warnings[0]).toMatch(/pi/);
     // The input role is not changed.
-    expect(role.reasoningEffort).toBe("high");
+    expect(role.reasoningEffort).toBe("ultra");
   });
 
   it("keeps a supported reasoningEffort without a warning", () => {
@@ -222,7 +226,8 @@ describe("applyHarnessCapabilities", () => {
   });
 
   it("drops reasoningEffort for Claude", () => {
-    const role = workerRole({ harness: "claude", model: "deepseek-v4.1-flash", reasoningEffort: "high" });
+    // "ultra" stays outside Claude's allowed list, so it is dropped either way.
+    const role = workerRole({ harness: "claude", model: "deepseek-v4.1-flash", reasoningEffort: "ultra" });
     const result = applyHarnessCapabilities(role, CLAUDE_CAPABILITIES);
     expect(result.role.reasoningEffort).toBeUndefined();
     expect(result.warnings).toHaveLength(1);

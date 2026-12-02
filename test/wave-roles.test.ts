@@ -190,7 +190,7 @@ describe("wave builder role routing", () => {
 
     const result = await runWave(fixture.repo, { dryRun: true });
 
-    expect(result.harness).toBe("pi");
+    expect(result.harness).toBe("claude");
     expect(result.plan).toHaveLength(1);
     expect(modelArg(result.plan[0]?.argv.args ?? [])).toBe("deepseek-v4.1-flash");
   });
@@ -255,12 +255,13 @@ describe("wave builder role routing", () => {
   });
 
   it("drops a reasoningEffort the builder harness does not support", async () => {
-    const fixture = await setupRun(root, { roles: { builder: { reasoningEffort: "high" } } });
+    // "ultra" stays unsupported by Claude both before and after the reasoning-effort wiring.
+    const fixture = await setupRun(root, { roles: { builder: { reasoningEffort: "ultra" } } });
 
     const result = await runWave(fixture.repo, { dryRun: true });
 
-    expect(result.warnings).toContain(
-      'Dropped reasoningEffort "high" for pi (it has no reasoning effort setting).'
+    expect(result.warnings).toContainEqual(
+      expect.stringContaining('Dropped reasoningEffort "ultra" for claude')
     );
     expect(result.warnings.filter((warning) => warning.startsWith("Dropped reasoningEffort"))).toHaveLength(
       1

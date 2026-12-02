@@ -4,6 +4,7 @@ import { z } from "zod";
 import { harnessNames } from "../harnesses/types.js";
 import { writeJsonAtomic } from "../state/store.js";
 import { updateHome } from "../update/state.js";
+import { mergedProfiles } from "./profiles.js";
 
 /** Roles resolved per docs/MASTER_SPEC.md Section 4. */
 export const roleNames = ["orchestrator", "builder", "reviewer", "explore", "deslop"] as const;
@@ -159,8 +160,13 @@ export function defaultRoles(): ResolvedRoles {
       toolProfile: "orchestrator_minimal",
     },
     builder: {
-      ...piWorker("builder_scoped"),
-      fallback: [{ harness: "opencode", model: BUILDER_MODEL, provider: BUILDER_PROVIDER }],
+      harness: "claude",
+      model: BUILDER_MODEL,
+      auth: "oauth_cli",
+      envStrip: [],
+      sandbox: "none",
+      toolProfile: "builder_scoped",
+      fallback: [{ harness: "pi", model: BUILDER_MODEL, provider: BUILDER_PROVIDER }],
     },
     reviewer: {
       harness: "codex",
@@ -295,11 +301,11 @@ export async function resolveRoles(options: ResolveRolesOptions = {}): Promise<R
   const activeProfile = profiles.active ?? null;
   let profileRoles: RolesOverride | undefined;
   if (activeProfile !== null) {
-    const profile = profiles.profiles[activeProfile];
-    if (!profile) {
+    const merged = mergedProfiles(profiles);
+    if (!Object.hasOwn(merged, activeProfile)) {
       throw new Error(`Active profile ${JSON.stringify(activeProfile)} is not defined in ${profilesPath(env)}.`);
     }
-    profileRoles = profile.roles;
+    profileRoles = merged[activeProfile]?.roles;
   }
   const ordered: Array<[RoleSource, RolesOverride | undefined]> = [
     ["config", globalConfig.roles],

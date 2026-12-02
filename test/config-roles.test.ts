@@ -61,11 +61,14 @@ describe("resolveRoles", () => {
       reasoningEffort: undefined,
     });
     expect(pick("builder")).toEqual({
-      harness: "pi",
+      harness: "claude",
       model: "deepseek-v4.1-flash",
-      provider: "opencode-go",
+      provider: undefined,
       reasoningEffort: undefined,
     });
+    expect(result.roles.builder.fallback).toEqual([
+      { harness: "pi", model: "deepseek-v4.1-flash", provider: "opencode-go" },
+    ]);
     expect(pick("reviewer")).toEqual({
       harness: "codex",
       model: "gpt-6.2-sol",
@@ -126,7 +129,8 @@ describe("resolveRoles", () => {
       deslop: "config",
     });
     // Fields a higher layer leaves unset keep the lower layer's value.
-    expect(result.roles.builder.provider).toBe("opencode-go");
+    expect(result.roles.builder.provider).toBeUndefined();
+    expect(result.roles.builder.toolProfile).toBe("builder_scoped");
     expect(result.roles.reviewer.reasoningEffort).toBe("high");
     expect(result.activeProfile).toBe("fast-go");
     expect(result.catalog?.models["from-config"]).toEqual({ contextWindow: 1 });
@@ -163,8 +167,11 @@ describe("profile and config actions", () => {
       op: "list",
       active: null,
       profiles: [
-        { name: "all-claude", description: "Claude everywhere", active: false },
-        { name: "fast-go", active: false },
+        { name: "all-claude", description: "Claude everywhere", active: false, builtin: false },
+        { name: "claude-deepseek", active: false, builtin: true },
+        { name: "fast-go", active: false, builtin: false },
+        { name: "opus", active: false, builtin: true },
+        { name: "pi-deepseek", active: false, builtin: true },
       ],
     });
     const used = await runProfile({ op: "use", name: "fast-go" }, env);

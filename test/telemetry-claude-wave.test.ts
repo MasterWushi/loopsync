@@ -256,7 +256,6 @@ describe("Claude worker telemetry in wave", () => {
       role: "builder",
       harness: "claude",
       model: "deepseek-v4.1-flash",
-      provider: "opencode-go",
       taskId: "T1",
       attempt: 1,
       wave: 0,

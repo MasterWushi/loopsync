@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineAction } from "./define-action.js";
+import { BUILTIN_PROFILES, mergedProfiles } from "../config/profiles.js";
 import { profilesPath, readProfiles, writeProfiles } from "../config/roles.js";
 
 export const profileInputSchema = z
@@ -15,7 +16,7 @@ export interface ProfileListResult {
   op: "list";
   path: string;
   active: string | null;
-  profiles: Array<{ name: string; description?: string; active: boolean }>;
+  profiles: Array<{ name: string; description?: string; active: boolean; builtin: boolean }>;
 }
 
 export interface ProfileUseResult {
@@ -34,18 +35,20 @@ export async function runProfile(
 ): Promise<ProfileResult> {
   const path = profilesPath(env);
   const file = await readProfiles(env);
+  const merged = mergedProfiles(file);
   const active = file.active ?? null;
   if (input.op === "list") {
     return {
       op: "list",
       path,
       active,
-      profiles: Object.entries(file.profiles)
+      profiles: Object.entries(merged)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([name, profile]) => ({
           name,
           ...(profile.description !== undefined ? { description: profile.description } : {}),
           active: name === active,
+          builtin: Object.hasOwn(BUILTIN_PROFILES, name) && !Object.hasOwn(file.profiles, name),
         })),
     };
   }
@@ -53,8 +56,8 @@ export async function runProfile(
   if (name === undefined) {
     throw new Error("profile use needs a profile name: loopsync profile use <name>");
   }
-  if (!Object.hasOwn(file.profiles, name)) {
-    const known = Object.keys(file.profiles);
+  if (!Object.hasOwn(merged, name)) {
+    const known = Object.keys(merged).sort();
     throw new Error(
       `Unknown profile ${JSON.stringify(name)}. ` +
         (known.length > 0 ? `Known profiles: ${known.join(", ")}. ` : "No profiles are defined. ") +
