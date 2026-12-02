@@ -6,7 +6,7 @@ import type { ActionContext } from "../../actions/define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../../adapters/detector.js";
 import { applyHarnessCapabilities, resolveBuilderRole } from "../../config/builder-role.js";
 import { parseRoleArgs } from "../../config/role-args.js";
-import type { RoleConfig } from "../../config/roles.js";
+import { resolveRoles, type RoleConfig } from "../../config/roles.js";
 import { currentHeadSha, gitOutput } from "../../git/drift.js";
 import { assertInsideWorktree, detectWorktreeLayout } from "../../git/worktree.js";
 import { assertNoProtectedOwnedPaths } from "../../guards/circuit-breaker.js";
@@ -159,13 +159,23 @@ export async function prepareWave(
     staggerMs: deps.staggerMs ?? config.wave.fanoutStaggerMs,
     delay: deps.delay,
   };
+  const cliRoles = parseRoleArgs(input.roles ?? []);
   const builder = await resolveBuilderRole({
     ...(config.roles === undefined ? {} : { repoRoles: config.roles }),
     ...(config.harness.model === undefined ? {} : { harnessModel: config.harness.model }),
-    cli: parseRoleArgs(input.roles ?? []),
+    cli: cliRoles,
     ...(input.harness === undefined ? {} : { harnessInput: input.harness }),
     env: process.env,
   });
+  // The engine review step launches the reviewer role in a separate read-only session. It
+  // resolves through the same layers as the builder, minus `harness.model` (builder-only).
+  const reviewerRole = (
+    await resolveRoles({
+      ...(config.roles === undefined ? {} : { repoRoles: config.roles }),
+      cli: cliRoles,
+      env: process.env,
+    })
+  ).roles.reviewer;
   const capped = applyHarnessCapabilities(
     builder.role,
     getHarness(builder.role.harness).capabilities
@@ -422,6 +432,7 @@ export async function prepareWave(
       effectiveDeps,
       capped,
       builderCandidates,
+      reviewerRole,
       builderIdentity,
       builderHarness,
       model,

@@ -1,5 +1,5 @@
-// Fixed step graph: prepare → build → integrate → gate → receipt. A review step is added
-// later.
+// Fixed step graph: prepare → build → integrate → gate → review → receipt.
+import { join } from "node:path";
 import type { ActionContext } from "../actions/define-action.js";
 import { runVerify, type VerifyResult } from "../actions/verify.js";
 import { detectProject } from "../adapters/detector.js";
@@ -14,6 +14,7 @@ import {
   writeExecutionMd,
   writeRunState,
   writeTasks,
+  type EngineReview,
   type Task,
 } from "../state/store.js";
 import {
@@ -42,6 +43,7 @@ import { inPlaceRollbackProblem, resetCandidate, writeVerifyFailureLog } from ".
 import { integrateOutcome } from "./steps/integrate.js";
 import { prepareWave } from "./steps/prepare.js";
 import { cleanupWorkers } from "./steps/receipt.js";
+import { runReviewStep, type ReviewStepInput } from "./steps/review.js";
 import type {
   ClaudeWorkerTelemetry,
   FailureRecord,
@@ -61,6 +63,25 @@ import {
   errorMessage,
   workerMcpConfigDir,
 } from "./util.js";
+
+/**
+ * Run the review step and turn a thrown contract break into an `error` verdict, so review
+ * failure handling never escapes the wave graph.
+ */
+async function runReviewSafely(input: ReviewStepInput): Promise<EngineReview> {
+  try {
+    return await runReviewStep(input);
+  } catch (error) {
+    return {
+      mode: input.mode,
+      verdict: "error",
+      sha: input.sha,
+      criteria: [],
+      summary: `Review failed: ${errorMessage(error)}`,
+      reviewedAt: new Date().toISOString(),
+    };
+  }
+}
 
 /**
  * Run exactly one wave. Workers start with `wave.fanoutStaggerMs` (5s by default);
@@ -88,6 +109,7 @@ export async function executeWave(
     effectiveDeps,
     capped,
     builderCandidates,
+    reviewerRole,
     builderIdentity,
     builderHarness,
     model,
@@ -141,6 +163,9 @@ export async function executeWave(
   };
   let tasksAfter = tasksJson;
   let verifySummary: WaveVerifySummary | null = null;
+  let engineReview: EngineReview | undefined;
+  // Set when a gated review does not approve: the candidate is rolled back and the wave fails.
+  let reviewFailureReason: string | undefined;
   let action: WaveResult["action"] = "failed";
   let abortReason: string | undefined;
   let passed = false;
@@ -398,33 +423,108 @@ export async function executeWave(
       };
 
       if (verifyResult.passed) {
-        const commitById = new Map(
-          finalOutcomes.map((outcome) => [outcome.task.id, outcome.commitSha ?? null])
-        );
-        tasksAfter = applySavedRefs(
-          {
-            ...tasksJson,
-            currentWave: wave + 1,
-            tasks: tasksJson.tasks.map((task) =>
-              commitById.has(task.id)
-                ? { ...task, status: "completed", commitSha: commitById.get(task.id) ?? null }
-                : task
-            ),
-          },
-          workerEntries,
-          outcomeById,
-          false
-        );
-        await writeTasks(repoRoot, runId, tasksAfter);
-        await writeRunState(repoRoot, runId, {
-          ...state,
-          startedAt,
-          status: "verified",
-          currentWave: tasksAfter.currentWave,
-          updatedAt: new Date().toISOString(),
-        });
-        action = "advanced";
-        passed = true;
+        const reviewMode = config.review.mode;
+        if (reviewMode !== "off") {
+          const reviewTelemetry = childTelemetryContext(waveTelemetry, {
+            gitSha: verifyResult.sha,
+          });
+          const review = await runReviewSafely({
+            repoRoot,
+            runId,
+            wave,
+            mode: reviewMode,
+            role: reviewerRole,
+            // The review covers the whole run, so it diffs from the run's base commit.
+            baseSha: state.baseSha,
+            sha: verifyResult.sha,
+            tasks: tasksJson.tasks.filter((task) => task.wave === wave),
+            timeoutMs: tasksJson.budget.maxTaskWallClockSec * 1000,
+            logPath: join(logsDir(repoRoot, runId), `review-w${wave}.log`),
+          });
+          engineReview = review;
+          const criteriaPassed = review.criteria.filter(
+            (criterion) => criterion.verdict === "pass"
+          ).length;
+          await emitEvent(reviewTelemetry, "review.verdict", {
+            mode: review.mode,
+            verdict: review.verdict,
+            sha: review.sha,
+            harness: review.harness ?? null,
+            model: review.model ?? null,
+            summary: review.summary,
+            criteriaTotal: review.criteria.length,
+            criteriaPassed,
+            criteriaFailed: review.criteria.length - criteriaPassed,
+          });
+          if (reviewMode === "gated" && review.verdict !== "approve") {
+            reviewFailureReason = `review: ${review.verdict}: ${review.summary}`;
+          } else if (
+            reviewMode === "shadow" &&
+            review.verdict !== "approve" &&
+            review.verdict !== "skipped"
+          ) {
+            warnings.push(`Review verdict ${review.verdict}: ${review.summary}`);
+          }
+        }
+
+        if (reviewFailureReason !== undefined) {
+          // Gated review did not approve: discard the candidate and fail this wave's tasks.
+          await rollbackCandidate();
+          const failureHash = hashText(reviewFailureReason, candidatePath);
+          const applied = applyFailures(
+            tasksJson,
+            runnable.map((task) => ({ taskId: task.id, failureHash })),
+            config
+          );
+          await emitFailureDecisions(
+            childTelemetryContext(waveTelemetry, { gitSha: verifyResult.sha }),
+            applied.decisions,
+            config.circuitBreakers.maxWaveRetries
+          );
+          tasksAfter = applySavedRefs(applied.tasks, workerEntries, outcomeById, true);
+          await writeTasks(repoRoot, runId, tasksAfter);
+          await writeRunState(repoRoot, runId, {
+            ...state,
+            startedAt,
+            status: "failed",
+            currentWave: tasksAfter.currentWave,
+            ...(engineReview ? { engineReview } : {}),
+            updatedAt: new Date().toISOString(),
+          });
+          if (applied.aborted) {
+            action = "aborted";
+            abortReason = applied.abortReason;
+          }
+        } else {
+          const commitById = new Map(
+            finalOutcomes.map((outcome) => [outcome.task.id, outcome.commitSha ?? null])
+          );
+          tasksAfter = applySavedRefs(
+            {
+              ...tasksJson,
+              currentWave: wave + 1,
+              tasks: tasksJson.tasks.map((task) =>
+                commitById.has(task.id)
+                  ? { ...task, status: "completed", commitSha: commitById.get(task.id) ?? null }
+                  : task
+              ),
+            },
+            workerEntries,
+            outcomeById,
+            false
+          );
+          await writeTasks(repoRoot, runId, tasksAfter);
+          await writeRunState(repoRoot, runId, {
+            ...state,
+            startedAt,
+            status: "verified",
+            currentWave: tasksAfter.currentWave,
+            ...(engineReview ? { engineReview } : {}),
+            updatedAt: new Date().toISOString(),
+          });
+          action = "advanced";
+          passed = true;
+        }
       } else {
         await rollbackCandidate();
         const receipt = await readReceipt(repoRoot, runId, verifyResult.sha);
@@ -530,6 +630,10 @@ export async function executeWave(
       reason = undefined;
     } else if (updated?.status === "blocked") {
       status = "blocked";
+    } else if (reviewFailureReason !== undefined) {
+      // Gated review blocked: every task in this wave is failed with the review reason.
+      status = "failed";
+      reason = reviewFailureReason;
     } else if (verifySummary && !verifySummary.passed) {
       // Every worker succeeded, but the integrated candidate failed verification.
       status = "failed";
@@ -577,6 +681,7 @@ export async function executeWave(
     tasks: taskResults,
     integrated: taskResults.filter((task) => task.status === "completed").map((task) => task.taskId),
     verify: verifySummary,
+    ...(engineReview ? { review: engineReview } : {}),
     currentWave: tasksAfter.currentWave,
     passed,
     action,

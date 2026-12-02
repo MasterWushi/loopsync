@@ -1,9 +1,10 @@
 import { z } from "zod";
 import type { LoopsyncConfig } from "../adapters/detector.js";
 import type { RoleCapabilitiesResult } from "../config/builder-role.js";
+import type { RoleConfig } from "../config/roles.js";
 import { harnessNames, type HarnessName } from "../harnesses/index.js";
 import type { FreeMemReader } from "../scheduler/ram.js";
-import type { RunState, Task, TasksJson } from "../state/store.js";
+import type { EngineReview, RunState, Task, TasksJson } from "../state/store.js";
 import type { TelemetryContext } from "../telemetry/index.js";
 import type { startTelemetryReceiver, TelemetryReceiver } from "../telemetry/receiver.js";
 import type { LaunchCandidate } from "./fallback.js";
@@ -66,6 +67,8 @@ export interface WaveResult {
   tasks: WaveTaskOutcome[];
   integrated: string[];
   verify: WaveVerifySummary | null;
+  /** Engine review verdict for this wave; absent when `review.mode` is `off`. */
+  review?: EngineReview;
   currentWave: number;
   passed: boolean;
   action: "planned" | "none" | "advanced" | "failed" | "aborted";
@@ -102,6 +105,8 @@ export interface PreparedWave {
   capped: RoleCapabilitiesResult;
   /** Ordered builder launch candidates: the capped builder role, then its fallbacks. */
   builderCandidates: LaunchCandidate[];
+  /** Resolved reviewer role; the review step builds its own launch candidates from it. */
+  reviewerRole: RoleConfig;
   builderIdentity: AttemptIdentity;
   builderHarness: HarnessName;
   model: string;

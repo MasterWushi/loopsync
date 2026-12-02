@@ -163,6 +163,9 @@ async function setupRepo(root: string, options: RepoOptions = {}): Promise<Fixtu
     repo,
     "loopsync.json",
     JSON.stringify({
+      // The fake harness records its last prompt; the engine reviewer would overwrite it, and
+      // these end-to-end loops tests assert on the builder prompt.
+      review: { mode: "off" },
       verification: {
         tier1: [{ id: "ok", cmd: "true", timeoutSec: 10, required: true }],
       },
