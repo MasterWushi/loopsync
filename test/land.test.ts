@@ -236,40 +236,6 @@ describe("land", () => {
     await access(join(snapshot, "receipts", `${runSha}.json`));
   });
 
-  it("labels the Tier 3 eval log as a human pass after landing", async () => {
-    const { repo, runId, worktreePath } = await setupRun();
-    const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");
-    await verifyAction.handler({ runId }, { repoRoot: repo });
-    const evalLog = await writeFixture(
-      repo,
-      ".loopsync/judge-eval.jsonl",
-      `${JSON.stringify({
-        timestamp: "2026-01-01T00:00:00.000Z",
-        runId,
-        commitSha: runSha,
-        mode: "shadow",
-        model: "judge-small",
-        judgeVerdict: "pass",
-        confidence: 0.9,
-        latencyMs: 100,
-        estimatedCostUsd: 0.001,
-        tier1Outcome: "pass",
-        ciOutcome: null,
-        humanPrOutcome: null,
-      })}\n`
-    );
-
-    const result = await landAction.handler({ runId, review: REVIEW }, { repoRoot: repo });
-
-    expect(result.warnings).toBeUndefined();
-    expect(JSON.parse((await readFile(evalLog, "utf8")).trim())).toMatchObject({
-      runId,
-      commitSha: runSha,
-      humanPrOutcome: "pass",
-      ciOutcome: null,
-    });
-  });
-
   it("updates an unchecked-out base branch with a compare-and-swap", async () => {
     const { repo, runId, worktreePath, branch, baseSha } = await setupRun();
     const runSha = await commitWork(worktreePath, "feature.txt", "feature\n");

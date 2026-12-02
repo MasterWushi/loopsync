@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ciAction } from "../src/actions/ci.js";
 import { defineAction, invokeAction } from "../src/actions/define-action.js";
-import { judgeLabelAction } from "../src/actions/judge-label.js";
 import { writeRunState } from "../src/state/store.js";
 import { flushTelemetry } from "../src/telemetry/index.js";
 import { git, gitCommit, initRepo, makeTempDir, removeTempDir, writeFixture } from "./helpers.js";
@@ -191,40 +190,5 @@ describe("ci telemetry", () => {
       conclusion: "pending",
     });
     await expect(access(join(telemetryDir, "outcomes.jsonl"))).rejects.toThrow();
-  });
-});
-
-describe("judge_label outcome", () => {
-  let repo: string;
-
-  beforeEach(async () => {
-    repo = await makeTempDir("loopsync-telemetry-judge-label-");
-  });
-
-  afterEach(async () => {
-    await flushTelemetry();
-    await removeTempDir(repo);
-  });
-
-  it("records the label and sha in outcomes.jsonl", async () => {
-    await judgeLabelAction.handler(
-      { runId: "run-j", outcome: "fail", source: "human", sha: "abc123" },
-      { repoRoot: repo }
-    );
-
-    const outcomes = await readJsonl(
-      join(repo, ".loopsync", "telemetry", "run-j", "outcomes.jsonl")
-    );
-    expect(outcomes).toEqual([
-      expect.objectContaining({
-        schema: 1,
-        runId: "run-j",
-        kind: "judge_label",
-        label: "fail",
-        source: "human",
-        sha: "abc123",
-        labeled: 0,
-      }),
-    ]);
   });
 });

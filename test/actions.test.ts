@@ -33,8 +33,6 @@ describe("actions", () => {
       "wave",
       "verify",
       "receipt",
-      "judge-report",
-      "judge-label",
       "preview",
       "baseline",
       "drift",

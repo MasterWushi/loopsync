@@ -5,11 +5,9 @@ import { cleanRun, snapshotRunForTelemetry } from "./clean.js";
 import { actionTelemetryContext, defineAction } from "./define-action.js";
 import { emitEvent, emitOutcome } from "../telemetry/index.js";
 import { runVerify } from "./verify.js";
-import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
 import { resolveBaseBranch } from "../git/base-branch.js";
 import { deleteRunRefs, runRefPrefix } from "../git/worktree.js";
 import { currentHeadSha, gitOutput, isAncestorRef, refExists } from "../git/drift.js";
-import { labelJudgeEvals } from "../verify/judge.js";
 import {
   findPassingReceipt,
   isInPlaceRun,
@@ -469,29 +467,6 @@ async function finishLand(
       : {}),
   });
 
-  // A successful land means a human accepted the run: label the Tier 3 record.
-  // Calibration labeling must never fail land.
-  try {
-    const config = (await loadLoopsyncConfig(repoRoot)) ?? DEFAULT_LOOPSYNC_CONFIG;
-    const labeled = await labelJudgeEvals(repoRoot, config.verification.tier3.evalLogPath, {
-      runId,
-      commitSha: landedSha,
-      field: "humanPrOutcome",
-      outcome: "pass",
-    });
-    if (labeled > 0) {
-      await emitOutcome(telemetry, "judge_label", {
-        label: "pass",
-        source: "human",
-        sha: landedSha,
-        labeled,
-      });
-    }
-  } catch (error) {
-    warnings.push(
-      `Landing succeeded, but Tier 3 calibration labeling failed: ${errorMessage(error)}`
-    );
-  }
   // Saved worker commits are no longer needed once the run is landed.
   try {
     const refs = await deleteRunRefs(repoRoot, runId);

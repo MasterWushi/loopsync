@@ -1,4 +1,3 @@
-import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../adapters/detector.js";
@@ -22,7 +21,6 @@ import {
   type RunState,
 } from "../state/store.js";
 import { extractFailures } from "../verify/extractor.js";
-import { labelJudgeEvals, resolveEvalLogPath } from "../verify/judge.js";
 import { actionTelemetryContext, defineAction } from "./define-action.js";
 import { emitEvent, emitOutcome } from "../telemetry/index.js";
 
@@ -203,30 +201,6 @@ export const ciAction = defineAction({
     });
     if (conclusion) {
       await emitOutcome(telemetry, "ci", { conclusion, pr, sha: headSha });
-    }
-
-    // Tier 3 calibration: a final CI result labels the eval record for this run.
-    // Missing config/log, pending CI, and write failures never fail `ci`.
-    try {
-      const tier3 = config.verification.tier3;
-      const evalLogPath = tier3.evalLogPath;
-      const evalLogExists =
-        tier3.enabled ||
-        (await access(resolveEvalLogPath(repoRoot, evalLogPath)).then(
-          () => true,
-          () => false
-        ));
-      const outcome = evalLogExists ? ciOutcomeForHead(runsOnBranch, headSha) : null;
-      if (outcome) {
-        await labelJudgeEvals(repoRoot, evalLogPath, {
-          runId: input.runId,
-          commitSha: headSha,
-          field: "ciOutcome",
-          outcome,
-        });
-      }
-    } catch {
-      // Calibration labeling must never fail CI ingestion.
     }
 
     return {
