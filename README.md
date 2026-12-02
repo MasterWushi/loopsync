@@ -270,7 +270,9 @@ worktree at the gated commit and reads only `SPEC.md` acceptance criteria, the t
 
 `review.mode` defaults to `shadow`, which records the verdict and never blocks. `gated` advances
 only on `approve`; any other verdict rolls back the candidate and fails the wave's tasks with a
-`review:` reason. `off` skips the step. The verdict is stored in run state as `engineReview`, on
+`review:` reason. In `gated` mode only `approve` advances, so `block`, `error`, and `skipped` (no
+`SPEC.md` or no acceptance criteria) all roll back the wave and fail its tasks with a `review:`
+reason. `off` skips the step. The verdict is stored in run state as `engineReview`, on
 the wave result as `review`, and in telemetry as the `review.verdict` event.
 
 `loopsync preview --update-baseline` copies each captured `<slug>.aria.yml` into
