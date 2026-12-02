@@ -379,10 +379,6 @@ function porcelainPaths(output: string): string[] {
   return paths;
 }
 
-function firstLines(text: string, count: number): string {
-  return splitLines(text).slice(0, count).join("; ");
-}
-
 async function readOptional(path: string): Promise<string> {
   try {
     return await readFile(path, "utf8");
@@ -785,7 +781,9 @@ async function inspectWorker(
       });
     } else if (dirty) {
       // The attempt failed, but keep its work: commit it so saveWorkerRef captures it and
-      // the next attempt can continue. The guard trip and problems still mark it failed.
+      // the next attempt can continue. That commit is loopsync's, not the worker's, so the
+      // reason must not also claim the worker made no commits or changed no files.
+      const cause = problems.join("; ") || "worker failed";
       await commitWorkerChanges(
         entry,
         {
@@ -795,28 +793,38 @@ async function inspectWorker(
         { failedAttempt: true }
       );
       savedForRetry = true;
-      problems.push(`Worker left uncommitted changes: ${firstLines(dirty, 5)}`);
+      const dirtyPaths = porcelainPaths(statusOutput);
+      problems.splice(
+        0,
+        problems.length,
+        `Worker failed (${cause}); uncommitted changes saved for retry: ${dirtyPaths.slice(0, 5).join("; ")}`
+      );
       guardTrips.push({
         guard: "dirty",
-        paths: porcelainPaths(statusOutput),
+        paths: dirtyPaths,
       });
     }
 
     commits = splitLines(
       await gitOutput(entry.worktreePath, ["rev-list", "--reverse", `${options.baseSha}..HEAD`])
     );
-    if (commits.length === 0) {
-      problems.push("Worker made no commits");
-    }
 
     changed = splitLines(
       await gitOutput(entry.worktreePath, ["diff", "--name-only", `${options.baseSha}..HEAD`])
     );
-    if (changed.length === 0) {
-      problems.push("Worker changed no files");
-    }
-    if (commits.length === 0 || changed.length === 0) {
-      guardTrips.push({ guard: "no_change", paths: [] });
+    // The saved-for-retry commit above is loopsync's, so it says nothing about whether the
+    // worker committed or changed files; the single saved-for-retry reason already tells
+    // the story. Checking here again would contradict it.
+    if (!savedForRetry) {
+      if (commits.length === 0) {
+        problems.push("Worker made no commits");
+      }
+      if (changed.length === 0) {
+        problems.push("Worker changed no files");
+      }
+      if (commits.length === 0 || changed.length === 0) {
+        guardTrips.push({ guard: "no_change", paths: [] });
+      }
     }
     if (entry.task.ownedPaths.length > 0) {
       const outside = changed.filter((path) => !matchesGlob(path, entry.task.ownedPaths));
