@@ -26,7 +26,6 @@ export interface CodexMcpConfig {
 
 const LOOPSYNC_SERVER_NAME = "loopsync";
 const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
-const SHELL_SAFE_TOKEN = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
 /** JSON string encoding is also a valid TOML basic string. */
 function quoted(value: string): string {
@@ -46,11 +45,6 @@ function tomlInlineTable(values: Record<string, string>): string {
   return `{ ${entries.join(", ")} }`;
 }
 
-/** Quote a shell token only when it contains characters a POSIX shell would split. */
-function shellToken(token: string): string {
-  return SHELL_SAFE_TOKEN.test(token) ? token : quoted(token);
-}
-
 /**
  * Start the MCP server from this same loopsync build when it exists (works without a global
  * install); fall back to `loopsync-mcp` on PATH (for example when run from source with tsx).
@@ -61,18 +55,6 @@ export function defaultMcpServerCommand(): { command: string; args: string[] } {
     return { command: process.execPath, args: [builtServer] };
   }
   return { command: "loopsync-mcp", args: [] };
-}
-
-/**
- * Command that runs the loopsync CLI `verify` from this same build. Same dev/built resolution
- * as the MCP server, and the same cwd semantics: `verify` reads the run from the working
- * directory. Workers do not run it themselves; loopsync verifies after each worker exits.
- */
-export function loopsyncCliVerifyCommand(): string {
-  const builtCli = fileURLToPath(new URL("../bin/loopsync.js", import.meta.url));
-  const argv = existsSync(builtCli) ? [process.execPath, builtCli] : ["loopsync"];
-  argv.push("verify");
-  return argv.map(shellToken).join(" ");
 }
 
 function toStdioServer(definition: Record<string, unknown>): StdioMcpServer | undefined {
