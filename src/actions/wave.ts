@@ -1,16 +1,16 @@
-import { createHash } from "node:crypto";
 import { access, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { defineAction, type ActionContext } from "./define-action.js";
 import { runVerify, type VerifyResult } from "./verify.js";
+import { failureEnvelopesFromReceipt, parseWorkerReport } from "../engine/envelopes.js";
+import { buildWorkerPrompt } from "../engine/prompt.js";
 import {
-  DEFAULT_MAX_RENDER_CHARS,
-  failureEnvelopeSchema,
-  failureEnvelopesFromReceipt,
-  parseWorkerReport,
-  renderFailureEnvelopes,
-  type FailureEnvelope,
-} from "../engine/envelopes.js";
+  applyFailures,
+  applySavedRefs,
+  emitFailureDecisions,
+  hashText,
+  receiptFailureHash,
+} from "../engine/repair.js";
 import {
   DEFAULT_LOOPSYNC_CONFIG,
   detectProject,
@@ -29,7 +29,6 @@ import {
   workerRefName,
 } from "../git/worktree.js";
 import {
-  evaluateFailureHash,
   matchesGlob,
   assertNoProtectedOwnedPaths,
   redactSecrets,
@@ -87,7 +86,6 @@ import {
   waveInputSchema,
   type AttemptIdentity,
   type ClaudeWorkerTelemetry,
-  type FailureDecision,
   type FailureRecord,
   type GuardTrip,
   type WaveDeps,
@@ -112,147 +110,6 @@ export type {
   WaveVerifySummary,
   WaveTaskStatus,
 };
-
-/** Failure envelopes from the previous candidate verification; empty when absent or invalid. */
-function parseFailureEnvelopes(text: string): FailureEnvelope[] {
-  if (!text.trim()) {
-    return [];
-  }
-  try {
-    const result = failureEnvelopeSchema.array().safeParse(JSON.parse(text));
-    return result.success ? result.data : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Stable failure hash: redact secrets and remove paths, timestamps and durations. */
-function hashText(text: string, cwd: string): string {
-  const normalized = redactSecrets(text)
-    .replaceAll(cwd, "<WORKTREE>")
-    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\dZ]*\b/g, "<TS>")
-    .replace(/\b\d+ms\b/g, "<MS>")
-    .trim();
-  return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
-}
-
-/** Hash only the parts of a receipt that should repeat across identical attempts. */
-function receiptFailureHash(receipt: VerificationReceipt): string {
-  const parts: string[] = [];
-  for (const check of receipt.tier1) {
-    if (!check.passed) {
-      parts.push(`tier1:${check.id}:${check.failureHash ?? String(check.exitCode)}`);
-    }
-  }
-  if (receipt.drift.status === "conflicted") {
-    parts.push(`drift:${receipt.drift.conflictedFiles.join(",")}`);
-  }
-  if (receipt.guard && !receipt.guard.ok) {
-    parts.push(`guard:${receipt.guard.violations.join(";")}`);
-  }
-  const basis = parts.length > 0 ? parts.sort().join("\n") : "unknown";
-  return createHash("sha256").update(basis).digest("hex").slice(0, 16);
-}
-
-/** Static worker contract; part of the cache-stable prompt prefix (no ids, no timestamps). */
-function workerRules(): string {
-  return [
-    "# loopsync worker rules",
-    "- You run inside an isolated git worktree. Work only in the current directory.",
-    "- Change only the task's owned paths (if listed). Never edit protected paths.",
-    "- Read the task's `context` ranges first. Do not read whole files to find them.",
-    "- Use Grep/Glob or `rg` with targeted line ranges, not whole-file reads.",
-    "- Make the first edit early and iterate; do not spend the attempt only exploring.",
-    "- Do not run tests, typechecks, builds, or `loopsync verify`. loopsync runs the checks after you exit and returns any failures on the next attempt.",
-    "- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.",
-    "- Never push, never switch branches, never reset, rebase, or amend.",
-    '- End your final message with one fenced ```json WorkerReport block: {"status": "done" | "partial" | "blocked", "summary": "<max 500 chars>", "changedFiles": ["<path>"], "notes": "<optional, max 1000 chars>"}.',
-    "- When your edits are complete, emit the WorkerReport and exit.",
-  ].join("\n");
-}
-
-/**
- * Worker prompt: a shared static prefix (AGENTS.md + pinned SPEC), the task, then a
- * dynamic suffix with the attempt number, last failure excerpts and budget.
- * No timestamps or run ids appear in the prompt.
- */
-export async function buildWorkerPrompt(options: {
-  candidatePath: string;
-  repoRoot: string;
-  runId: string;
-  wave: number;
-  task: Task;
-  budget: TasksJson["budget"];
-  maxRetries: number;
-  harness: HarnessName;
-  promptSuffix?: string;
-  /** Note about commits reused (or not reused) from a saved worker ref. */
-  reuseNote?: string;
-}): Promise<string> {
-  const runDir = runDirectory(options.repoRoot, options.runId);
-  const logDir = logsDir(options.repoRoot, options.runId);
-  const [agents, spec, previousWorkerLog, previousVerifyJson] = await Promise.all([
-    readOptional(join(options.candidatePath, "AGENTS.md")),
-    readOptional(join(runDir, "SPEC.md")),
-    readOptional(join(logDir, `wave-${options.wave}-${options.task.id}.log`)),
-    readOptional(join(logDir, `wave-${options.wave}-verify.json`)),
-  ]);
-
-  const sections: string[] = [workerRules()];
-  if (agents.trim()) {
-    sections.push(agents.trim());
-  }
-  sections.push(
-    "# Pinned SPEC",
-    spec.trim() || "_No SPEC.md was found in the run directory._",
-    "# Task",
-    [
-      `ID: ${options.task.id}`,
-      `Title: ${options.task.title}`,
-      ...(options.task.description?.trim()
-        ? [`Description:\n${options.task.description.trim()}`]
-        : []),
-      ...(options.task.context?.length
-        ? [
-            "Start here (read these ranges first, not whole files):",
-            ...options.task.context.map((pointer) => `- ${pointer}`),
-          ]
-        : []),
-      `Depends on: ${options.task.dependsOn.join(", ") || "none"}`,
-      `Owned paths: ${options.task.ownedPaths.join(", ") || "unrestricted"}`,
-    ].join("\n")
-  );
-
-  const dynamic: string[] = [
-    "## Attempt",
-    `Attempt ${options.task.attempts + 1} of at most ${options.maxRetries} for this wave.`,
-    `Budget: ${options.budget.maxTaskWallClockSec}s wall clock per task, ` +
-      `$${options.budget.maxRunUsd} run budget.`,
-  ];
-  if (options.reuseNote?.trim()) {
-    dynamic.push("## Saved work from an earlier attempt", options.reuseNote.trim());
-  }
-  const workerTail = tail(previousWorkerLog, 1200);
-  if (workerTail) {
-    dynamic.push("## Last worker output (tail)", workerTail);
-  }
-  const verifyFailures = renderFailureEnvelopes(
-    parseFailureEnvelopes(previousVerifyJson),
-    DEFAULT_MAX_RENDER_CHARS
-  );
-  if (verifyFailures) {
-    dynamic.push("## Last candidate verification failure", verifyFailures);
-  }
-  sections.push(dynamic.join("\n\n"));
-
-  // The free Markdown after a loop's yaml block is dynamic, so it never touches the
-  // cacheable static prefix.
-  if (options.promptSuffix?.trim()) {
-    sections.push(options.promptSuffix.trim());
-  }
-
-  return sections.join("\n\n");
-}
 
 async function remoteBranchRefs(repoRoot: string, branch: string): Promise<string> {
   const remotes = splitLines(await gitOutput(repoRoot, ["remote"]));
@@ -377,43 +234,6 @@ async function reuseSavedCommits(
         `\`git log -p ${baseSha}..${savedRef}\` and redo the useful parts.`,
     };
   }
-}
-
-/**
- * Set or clear each launched task's `savedRef`. A task keeps a ref when its worker passed
- * inspection (and integration) but the candidate was reset, or when a failed attempt left
- * dirty work that loopsync committed for reuse. Work rejected by another guard (for example
- * protected paths) is saved but never reused automatically.
- */
-function applySavedRefs(
-  tasks: TasksJson,
-  entries: WorkerEntry[],
-  outcomeById: Map<string, WorkerOutcome>,
-  candidateReset: boolean
-): TasksJson {
-  const byId = new Map(entries.map((entry) => [entry.task.id, entry]));
-  return {
-    ...tasks,
-    tasks: tasks.tasks.map((task) => {
-      const entry = byId.get(task.id);
-      const outcome = outcomeById.get(task.id);
-      if (!entry?.launched || !outcome) {
-        // The worker never ran this wave: keep what the task had.
-        return task;
-      }
-      const next: Task = { ...task };
-      delete next.savedRef;
-      if (
-        candidateReset &&
-        entry.savedRef &&
-        task.status !== "completed" &&
-        (outcome.ok || outcome.savedForRetry)
-      ) {
-        next.savedRef = entry.savedRef;
-      }
-      return next;
-    }),
-  };
 }
 
 /** Stage and commit everything the worker left in its worktree (never pushes). */
@@ -788,58 +608,6 @@ async function integrateOutcome(
   }
 }
 
-function applyFailures(
-  tasksJson: TasksJson,
-  records: FailureRecord[],
-  config: LoopsyncConfig
-): {
-  tasks: TasksJson;
-  aborted: boolean;
-  abortReason?: string;
-  decisions: FailureDecision[];
-} {
-  const byId = new Map(records.map((record) => [record.taskId, record]));
-  let aborted = false;
-  let abortReason: string | undefined;
-  const decisions: FailureDecision[] = [];
-
-  const tasks = tasksJson.tasks.map((task) => {
-    const record = byId.get(task.id);
-    if (!record) {
-      return task;
-    }
-    const attempts = task.attempts + 1;
-    const failureHashes = [...task.failureHashes, record.failureHash];
-    const decision = evaluateFailureHash(
-      task.failureHashes,
-      record.failureHash,
-      config.circuitBreakers.identicalFailureAbortCount
-    );
-    let status: Task["status"] = "failed";
-    let kind: FailureDecision["decision"] = "retry";
-    if (decision.abort) {
-      status = "blocked";
-      aborted = true;
-      abortReason ??= `Task ${task.id}: ${decision.reason}`;
-      kind = "identical_failure_hash";
-    } else if (attempts >= config.circuitBreakers.maxWaveRetries) {
-      status = "blocked";
-      aborted = true;
-      abortReason ??= `Task ${task.id} reached maxWaveRetries (${config.circuitBreakers.maxWaveRetries})`;
-      kind = "max_retries";
-    }
-    decisions.push({ taskId: task.id, attempt: attempts, failureHash: record.failureHash, decision: kind });
-    return { ...task, attempts, failureHashes, status };
-  });
-
-  return {
-    tasks: { ...tasksJson, tasks },
-    aborted,
-    ...(abortReason ? { abortReason } : {}),
-    decisions,
-  };
-}
-
 /** `git reset --hard` is only ever called after the candidate worktree is asserted. */
 async function resetCandidate(candidatePath: string, sha: string): Promise<void> {
   await assertInsideWorktree(candidatePath, candidatePath);
@@ -876,30 +644,6 @@ async function inPlaceRollbackProblem(
     return `${preWaveSha} is not an ancestor of HEAD`;
   }
   return null;
-}
-
-/** Emit one `retry` or `circuit.abort` event per failed task. */
-async function emitFailureDecisions(
-  telemetry: TelemetryContext,
-  decisions: FailureDecision[],
-  maxRetries: number
-): Promise<void> {
-  for (const item of decisions) {
-    const child = childTelemetryContext(telemetry, { taskId: item.taskId, attempt: item.attempt });
-    if (item.decision === "retry") {
-      await emitEvent(child, "retry", {
-        failureHash: item.failureHash,
-        nextAttempt: item.attempt + 1,
-        maxRetries,
-      });
-    } else {
-      await emitEvent(child, "circuit.abort", {
-        reason: item.decision,
-        failureHash: item.failureHash,
-        maxRetries,
-      });
-    }
-  }
 }
 
 async function writeVerifyFailureLog(

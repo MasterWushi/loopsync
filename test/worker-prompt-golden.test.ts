@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildWorkerPrompt } from "../src/actions/wave.js";
+import { buildWorkerPrompt } from "../src/engine/prompt.js";
 import { logsDir, runDirectory, taskSchema, tasksJsonSchema } from "../src/state/store.js";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
