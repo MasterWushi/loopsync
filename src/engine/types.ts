@@ -6,6 +6,7 @@ import type { FreeMemReader } from "../scheduler/ram.js";
 import type { RunState, Task, TasksJson } from "../state/store.js";
 import type { TelemetryContext } from "../telemetry/index.js";
 import type { startTelemetryReceiver, TelemetryReceiver } from "../telemetry/receiver.js";
+import type { LaunchCandidate } from "./fallback.js";
 
 export const waveInputSchema = z
   .object({
@@ -99,6 +100,8 @@ export interface PreparedWave {
   effectiveDeps: { staggerMs: number; delay: (ms: number) => Promise<void> };
   /** Builder role after harness capability clamping, including its warnings. */
   capped: RoleCapabilitiesResult;
+  /** Ordered builder launch candidates: the capped builder role, then its fallbacks. */
+  builderCandidates: LaunchCandidate[];
   builderIdentity: AttemptIdentity;
   builderHarness: HarnessName;
   model: string;

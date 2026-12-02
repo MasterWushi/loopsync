@@ -256,6 +256,7 @@ describe("wave builder role routing", () => {
 
   it("drops a reasoningEffort the builder harness does not support", async () => {
     // "ultra" stays unsupported by Claude both before and after the reasoning-effort wiring.
+    // The built-in pi fallback inherits the requested effort and drops it too.
     const fixture = await setupRun(root, { roles: { builder: { reasoningEffort: "ultra" } } });
 
     const result = await runWave(fixture.repo, { dryRun: true });
@@ -263,8 +264,11 @@ describe("wave builder role routing", () => {
     expect(result.warnings).toContainEqual(
       expect.stringContaining('Dropped reasoningEffort "ultra" for claude')
     );
+    expect(result.warnings).toContainEqual(
+      expect.stringContaining('Dropped reasoningEffort "ultra" for pi')
+    );
     expect(result.warnings.filter((warning) => warning.startsWith("Dropped reasoningEffort"))).toHaveLength(
-      1
+      2
     );
   });
 });

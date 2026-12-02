@@ -6,6 +6,7 @@ import type { ActionContext } from "../../actions/define-action.js";
 import { DEFAULT_LOOPSYNC_CONFIG, loadLoopsyncConfig } from "../../adapters/detector.js";
 import { applyHarnessCapabilities, resolveBuilderRole } from "../../config/builder-role.js";
 import { parseRoleArgs } from "../../config/role-args.js";
+import type { RoleConfig } from "../../config/roles.js";
 import { currentHeadSha, gitOutput } from "../../git/drift.js";
 import { assertInsideWorktree, detectWorktreeLayout } from "../../git/worktree.js";
 import { assertNoProtectedOwnedPaths } from "../../guards/circuit-breaker.js";
@@ -20,6 +21,7 @@ import {
   runDirectory,
 } from "../../state/store.js";
 import { childTelemetryContext, createTelemetryContext, emitEvent } from "../../telemetry/index.js";
+import type { LaunchCandidate } from "../fallback.js";
 import { buildWorkerPrompt } from "../prompt.js";
 import type {
   AttemptIdentity,
@@ -37,6 +39,51 @@ import {
   workerMcpConfigDir,
   workerTimeoutSec,
 } from "../util.js";
+
+/** One launch candidate per role identity, carrying only the fields a harness launch needs. */
+function toLaunchCandidate(role: RoleConfig): LaunchCandidate {
+  return {
+    harness: role.harness,
+    model: role.model,
+    ...(role.provider === undefined ? {} : { provider: role.provider }),
+    ...(role.reasoningEffort === undefined ? {} : { reasoningEffort: role.reasoningEffort }),
+  };
+}
+
+/** Cap a role's `reasoningEffort` for its own harness, collecting any drop warning. */
+function capRoleForHarness(role: RoleConfig, warnings: string[]): RoleConfig {
+  const capped = applyHarnessCapabilities(role, getHarness(role.harness).capabilities);
+  warnings.push(...capped.warnings);
+  return capped.role;
+}
+
+/**
+ * Ordered harness candidates for one builder role: the role itself capped for its harness,
+ * then each `fallback` entry capped for its own harness. A fallback keeps the role's requested
+ * reasoningEffort so a harness that accepts it still gets it; each harness only sees effort
+ * values it declares in its capabilities.
+ */
+export function builderLaunchCandidates(role: RoleConfig): {
+  candidates: LaunchCandidate[];
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const candidates: LaunchCandidate[] = [toLaunchCandidate(capRoleForHarness(role, warnings))];
+  for (const fallback of role.fallback ?? []) {
+    const fallbackRole: RoleConfig = {
+      ...role,
+      harness: fallback.harness,
+      model: fallback.model,
+    };
+    if (fallback.provider === undefined) {
+      delete fallbackRole.provider;
+    } else {
+      fallbackRole.provider = fallback.provider;
+    }
+    candidates.push(toLaunchCandidate(capRoleForHarness(fallbackRole, warnings)));
+  }
+  return { candidates, warnings };
+}
 
 /**
  * Run the prepare phase of one wave. Early exits (nothing to do, retries exhausted, deadline,
@@ -123,6 +170,13 @@ export async function prepareWave(
     builder.role,
     getHarness(builder.role.harness).capabilities
   );
+  const launchPlan = builderLaunchCandidates(builder.role);
+  for (const warning of launchPlan.warnings) {
+    if (!capped.warnings.includes(warning)) {
+      capped.warnings.push(warning);
+    }
+  }
+  const builderCandidates = launchPlan.candidates;
   const builderHarness = capped.role.harness;
   const model = capped.role.model;
   const provider = capped.role.provider;
@@ -313,6 +367,9 @@ export async function prepareWave(
           extraAllowedTools: pruned.tools,
           extraMcpServers: pruned.servers,
           ...(model ? { model } : {}),
+          ...(capped.role.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: capped.role.reasoningEffort }),
           // The plan shows the settings path; the token exists only in a live wave's env.
           ...(claudeTelemetryOn
             ? {
@@ -364,6 +421,7 @@ export async function prepareWave(
       config,
       effectiveDeps,
       capped,
+      builderCandidates,
       builderIdentity,
       builderHarness,
       model,

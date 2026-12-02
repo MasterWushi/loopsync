@@ -13,6 +13,11 @@ import type { HarnessResult } from "../../harnesses/types.js";
 import type { TasksJson } from "../../state/store.js";
 import { emitEvent, emitRedaction, type TelemetryContext } from "../../telemetry/index.js";
 import { parseWorkerReport } from "../envelopes.js";
+import {
+  launchWithFallback,
+  type FallbackAttempt,
+  type LaunchCandidate,
+} from "../fallback.js";
 import { hashText } from "../repair.js";
 import type {
   AttemptIdentity,
@@ -324,6 +329,11 @@ export async function launchWorker(
     /** Resolved builder model and optional provider, passed to the harness launch. */
     model: string;
     provider?: string;
+    /**
+     * Ordered builder launch candidates from prepare (primary role plus its fallbacks).
+     * Absent keeps the old single harness/model/provider behavior.
+     */
+    candidates?: LaunchCandidate[];
     baseSha: string;
     timeoutSec: number;
     config: LoopsyncConfig;
@@ -418,11 +428,31 @@ export async function emitWorkerTelemetry(
   });
 }
 
+/**
+ * Warning for a launch that moved past its first candidate, or undefined when the primary
+ * candidate ran. A task failure on a fallback still counts as a fallback.
+ */
+export function builderFallbackWarning(attempts: FallbackAttempt[]): string | undefined {
+  if (attempts.length < 2) {
+    return undefined;
+  }
+  const winner = attempts[attempts.length - 1];
+  const reasons = attempts
+    .slice(0, -1)
+    .map(
+      (attempt) =>
+        `${attempt.candidate.harness}/${attempt.candidate.model}: ${
+          attempt.reason ?? attempt.outcome
+        }`
+    )
+    .join("; ");
+  return `Builder fell back to ${winner.candidate.harness}/${winner.candidate.model} after: ${reasons}`;
+}
+
 async function runWorkerAttempt(
   entry: WorkerEntry,
   options: Parameters<typeof launchWorker>[1]
 ): Promise<WorkerOutcome & { result?: HarnessResult }> {
-  let result: HarnessResult;
   const pruned = await pruneTools({
     task: { id: entry.task.id, title: entry.task.title },
     phase: "work",
@@ -432,23 +462,43 @@ async function runWorkerAttempt(
   const telemetryLaunch = options.claudeTelemetry
     ? await prepareClaudeTelemetry(options.claudeTelemetry, options.telemetry, entry.task.id)
     : {};
+  const candidates: LaunchCandidate[] =
+    options.candidates !== undefined && options.candidates.length > 0
+      ? options.candidates
+      : [
+          {
+            harness: options.harness,
+            model: options.model,
+            ...(options.provider === undefined ? {} : { provider: options.provider }),
+          },
+        ];
+  let launched: {
+    result: HarnessResult;
+    candidate: LaunchCandidate;
+    attempts: FallbackAttempt[];
+  };
   try {
-    result = await getHarness(options.harness).launch({
-      ...telemetryLaunch,
-      cwd: entry.worktreePath,
-      prompt: entry.prompt,
-      mode: "work",
-      maxBudgetUsd: options.budget.maxRunUsd,
-      timeoutSec: options.timeoutSec,
-      mcpConfigDir: options.mcpConfigDir,
-      logPath: entry.logPath,
-      inheritUserSettings: options.config.harness.inheritUserSettings,
-      extraAllowedTools: pruned.tools,
-      extraMcpServers: pruned.servers,
-      model: options.model,
-      ...(options.provider ? { provider: options.provider } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    launched = await launchWithFallback(candidates, (candidate) =>
+      getHarness(candidate.harness).launch({
+        ...telemetryLaunch,
+        cwd: entry.worktreePath,
+        prompt: entry.prompt,
+        mode: "work",
+        maxBudgetUsd: options.budget.maxRunUsd,
+        timeoutSec: options.timeoutSec,
+        mcpConfigDir: options.mcpConfigDir,
+        logPath: entry.logPath,
+        inheritUserSettings: options.config.harness.inheritUserSettings,
+        extraAllowedTools: pruned.tools,
+        extraMcpServers: pruned.servers,
+        model: candidate.model,
+        ...(candidate.provider === undefined ? {} : { provider: candidate.provider }),
+        ...(candidate.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: candidate.reasoningEffort }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      })
+    );
   } catch (error) {
     const reason = `Harness launch failed: ${errorMessage(error)}`;
     return {
@@ -460,19 +510,29 @@ async function runWorkerAttempt(
       warnings: pruned.warnings,
     };
   }
-  if (options.claudeTelemetry) {
+  const { result, candidate, attempts } = launched;
+  if (options.claudeTelemetry && candidate.harness === "claude") {
     await recordClaudeAttempt(
       options.claudeTelemetry,
       options.telemetry,
       entry.task.id,
       result,
-      attemptIdentity(options),
+      {
+        harness: "claude",
+        model: candidate.model,
+        ...(candidate.provider === undefined ? {} : { provider: candidate.provider }),
+      },
       telemetryLaunch.telemetryEnv
     );
   }
   const outcome = await inspectWorker(entry, result, options);
-  return pruned.warnings.length
-    ? { ...outcome, warnings: pruned.warnings, result }
+  const warnings = [...pruned.warnings];
+  const fellBack = builderFallbackWarning(attempts);
+  if (fellBack !== undefined) {
+    warnings.push(fellBack);
+  }
+  return warnings.length
+    ? { ...outcome, warnings, result }
     : { ...outcome, result };
 }
 

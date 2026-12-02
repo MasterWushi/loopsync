@@ -171,16 +171,20 @@ async function readEvents(repo: string): Promise<EventRecord[]> {
 describe("wave and verify telemetry", () => {
   let root: string;
   let savedClaudeBin: string | undefined;
+  let savedPiBin: string | undefined;
 
   beforeEach(async () => {
     root = await makeTempDir("loopsync-telemetry-wave-");
     savedClaudeBin = process.env.LOOPSYNC_CLAUDE_BIN;
+    savedPiBin = process.env.LOOPSYNC_PI_BIN;
     process.env.LOOPSYNC_CLAUDE_BIN = await writeFakeHarness(root);
   });
 
   afterEach(async () => {
     if (savedClaudeBin === undefined) delete process.env.LOOPSYNC_CLAUDE_BIN;
     else process.env.LOOPSYNC_CLAUDE_BIN = savedClaudeBin;
+    if (savedPiBin === undefined) delete process.env.LOOPSYNC_PI_BIN;
+    else process.env.LOOPSYNC_PI_BIN = savedPiBin;
     await removeTempDir(root);
   });
 
@@ -408,6 +412,8 @@ describe("wave and verify telemetry", () => {
   it("records envelope_valid false when the worker fails to launch", async () => {
     const fixture = await setupRun(root, [{ id: "T1", title: "Never starts" }]);
     process.env.LOOPSYNC_CLAUDE_BIN = join(root, "missing-claude-binary");
+    // The builder's pi fallback must fail to launch too, or the attempt would succeed.
+    process.env.LOOPSYNC_PI_BIN = join(root, "missing-pi-binary");
 
     const result = await runWave(fixture.repo);
     expect(result.action).toBe("failed");
