@@ -263,7 +263,7 @@ describe("wave builder launch fallback", () => {
     const { repo, baseSha, entry } = await setupRepo();
     vi.spyOn(getHarness("claude"), "launch").mockRejectedValue(new Error("spawn claude ENOENT"));
     vi.spyOn(getHarness("pi"), "launch").mockImplementation(async (options) =>
-      harnessResult(options, { exitCode: 1, excerpt: "unauthorized" })
+      harnessResult(options, { exitCode: 1, excerpt: "Invalid API key" })
     );
 
     const outcome = await launchWorker(entry, launchOptions(repo, baseSha, [CLAUDE, PI]));

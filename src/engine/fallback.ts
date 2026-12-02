@@ -1,8 +1,19 @@
 import type { HarnessResult } from "../harnesses/types.js";
 
-/** Text harness CLIs emit when their OAuth session is missing or stale. */
+/**
+ * Text harness CLIs emit when their OAuth session is missing or stale. Deliberately excludes
+ * bare `401` and bare `unauthorized`: a worker's transcript can mention those while editing auth
+ * code or reading test output, and that is a task failure, not an authentication failure.
+ */
 export const AUTH_FAILURE_PATTERN =
-  /not logged in|please (run )?.{0,20}login|invalid api key|authentication (failed|error|required)|unauthorized|401|oauth token (has )?expired|credentials? (not found|missing)/i;
+  /not logged in|please (run )?.{0,20}login|invalid (x-)?api[- ]key|invalid bearer token|authentication (failed|error|required)|\b401\b[^\n]{0,40}(unauthorized|authentication)|oauth token (has )?expired|credentials? (not found|missing)/i;
+
+/**
+ * How many trailing non-empty output lines are scanned for auth text. Claude's stdout is a
+ * stream-json transcript, so auth failures show up at the end while earlier tool output may
+ * contain unrelated "401" or "unauthorized" strings.
+ */
+export const AUTH_FAILURE_LINE_LIMIT = 20;
 
 /** One harness/model pair a builder role may launch. */
 export interface LaunchCandidate {
@@ -28,11 +39,18 @@ function clip(text: string): string {
     : collapsed;
 }
 
+/** Last {@link AUTH_FAILURE_LINE_LIMIT} non-empty lines of a harness output stream. */
+function trailingLines(text: string | undefined): string[] {
+  if (text === undefined || text.length === 0) return [];
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .slice(-AUTH_FAILURE_LINE_LIMIT);
+}
+
 function firstMatchingLine(result: HarnessResult): string | undefined {
-  const texts = [result.excerpt, result.stdout ?? ""];
-  for (const text of texts) {
-    if (text.length === 0) continue;
-    const line = text.split(/\r?\n/).find((candidate) => AUTH_FAILURE_PATTERN.test(candidate));
+  for (const text of [result.excerpt, result.stdout]) {
+    const line = trailingLines(text).find((candidate) => AUTH_FAILURE_PATTERN.test(candidate));
     if (line !== undefined) return clip(line);
   }
   return undefined;
@@ -47,12 +65,17 @@ function resultReason(result: HarnessResult): string | undefined {
 }
 
 /**
- * True when a harness exited nonzero with auth text in its output. A timeout is never an auth
- * failure: the CLI may have printed the text before hanging, and retrying elsewhere would hide it.
+ * True when a harness exited nonzero with auth text near the end of its output. Only the last
+ * {@link AUTH_FAILURE_LINE_LIMIT} non-empty lines of the excerpt and stdout are inspected, so a
+ * task failure whose transcript merely mentions "401" or "unauthorized" is not misclassified. A
+ * timeout is never an auth failure: the CLI may have printed the text before hanging, and
+ * retrying elsewhere would hide it.
  */
 export function isAuthFailure(result: HarnessResult): boolean {
   if (result.exitCode === 0 || result.timedOut) return false;
-  return AUTH_FAILURE_PATTERN.test(result.excerpt) || AUTH_FAILURE_PATTERN.test(result.stdout ?? "");
+  return [result.excerpt, result.stdout].some((text) =>
+    trailingLines(text).some((line) => AUTH_FAILURE_PATTERN.test(line)),
+  );
 }
 
 function describeCandidate(candidate: LaunchCandidate): string {

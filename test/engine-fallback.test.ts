@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  AUTH_FAILURE_LINE_LIMIT,
   AUTH_FAILURE_PATTERN,
   isAuthFailure,
   launchWithFallback,
@@ -16,6 +17,28 @@ function makeResult(overrides: Partial<HarnessResult> = {}): HarnessResult {
     excerpt: "",
     ...overrides,
   };
+}
+
+/** A stream-json-style transcript with one line of interest followed by ordinary work output. */
+function longTranscript(firstLine: string): string {
+  return [
+    firstLine,
+    ...Array.from(
+      { length: AUTH_FAILURE_LINE_LIMIT + 10 },
+      (_, index) => `step ${index}: ordinary worker output`,
+    ),
+  ].join("\n");
+}
+
+/** A long transcript whose final non-empty line is the line of interest. */
+function transcriptEndingWith(lastLine: string): string {
+  return [
+    ...Array.from(
+      { length: AUTH_FAILURE_LINE_LIMIT + 10 },
+      (_, index) => `step ${index}: ordinary worker output`,
+    ),
+    lastLine,
+  ].join("\n");
 }
 
 const CLAUDE: LaunchCandidate = { harness: "claude", model: "deepseek-v4.1-flash" };
@@ -43,6 +66,43 @@ describe("isAuthFailure", () => {
   it("is false for ordinary task failures", () => {
     expect(isAuthFailure(makeResult({ exitCode: 2, excerpt: "TypeError: undefined is not a function" }))).toBe(false);
     expect(isAuthFailure(makeResult({ exitCode: 1, excerpt: "tests failed" }))).toBe(false);
+  });
+
+  it("does not match bare 401 or bare unauthorized text", () => {
+    expect(AUTH_FAILURE_PATTERN.test("request failed with 401")).toBe(false);
+    expect(AUTH_FAILURE_PATTERN.test("unauthorized")).toBe(false);
+  });
+
+  it("ignores 401 and unauthorized text early in a long transcript", () => {
+    expect(
+      isAuthFailure(
+        makeResult({
+          exitCode: 1,
+          stdout: longTranscript('{"content":"upstream returned HTTP 401 Unauthorized"}'),
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isAuthFailure(
+        makeResult({
+          exitCode: 1,
+          stdout: longTranscript('{"content":"unauthorized"}'),
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("matches auth text in the last lines of a long transcript", () => {
+    expect(
+      isAuthFailure(
+        makeResult({ exitCode: 1, stdout: transcriptEndingWith("Not logged in. Run `/login`.") }),
+      ),
+    ).toBe(true);
+    expect(
+      isAuthFailure(
+        makeResult({ exitCode: 1, excerpt: transcriptEndingWith("Invalid API key") }),
+      ),
+    ).toBe(true);
   });
 
   it("is false when the run timed out, even with auth text", () => {
@@ -119,11 +179,42 @@ describe("launchWithFallback", () => {
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
+  it("does not fall back when 401 or unauthorized appears early in a long transcript", async () => {
+    const stdout = longTranscript('{"content":"upstream returned HTTP 401 Unauthorized"}');
+    const launch = vi.fn(async () =>
+      makeResult({ exitCode: 1, excerpt: "worker report missing", stdout }),
+    );
+
+    const outcome = await launchWithFallback([CLAUDE, PI], launch);
+
+    expect(outcome.candidate).toBe(CLAUDE);
+    expect(outcome.attempts).toEqual([
+      { candidate: CLAUDE, outcome: "task_failure", reason: "worker report missing" },
+    ]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back when auth text is in the last lines of a long transcript", async () => {
+    const stdout = transcriptEndingWith("Invalid API key");
+    const launch = vi.fn(async (candidate: LaunchCandidate) => {
+      if (candidate.harness === "claude") return makeResult({ exitCode: 1, stdout });
+      return makeResult({ exitCode: 0 });
+    });
+
+    const outcome = await launchWithFallback([CLAUDE, PI], launch);
+
+    expect(outcome.candidate).toBe(PI);
+    expect(outcome.attempts[0]?.outcome).toBe("auth_failure");
+    expect(outcome.attempts[0]?.reason).toContain("Invalid API key");
+    expect(outcome.attempts[1]).toEqual({ candidate: PI, outcome: "ok" });
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
   it("throws with every attempt when all candidates fail to launch or authenticate", async () => {
     const launch = vi.fn(async (candidate: LaunchCandidate) => {
       if (candidate.harness === "claude") throw new Error("spawn claude ENOENT");
       if (candidate.harness === "pi") {
-        return makeResult({ exitCode: 1, excerpt: "unauthorized" });
+        return makeResult({ exitCode: 1, excerpt: "Invalid API key" });
       }
       return makeResult({ exitCode: 1, excerpt: "credentials missing" });
     });
@@ -138,7 +229,7 @@ describe("launchWithFallback", () => {
     expect(error.message).toContain("claude/deepseek-v4.1-flash");
     expect(error.message).toContain("spawn claude ENOENT");
     expect(error.message).toContain("pi/deepseek-v4.1-flash");
-    expect(error.message).toContain("unauthorized");
+    expect(error.message).toContain("Invalid API key");
     expect(error.message).toContain("opencode/deepseek-v4.1-flash");
     expect(error.message).toContain("credentials missing");
   });
