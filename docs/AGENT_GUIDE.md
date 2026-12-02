@@ -15,8 +15,8 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
 - `.loopsync/runs/<run-id>/` — `SPEC.md`, `tasks.json`, `EXECUTION.md`, `receipts/<sha>.json`, `logs/`,
   `artifacts/tier2/`.
 - `tasks.json` tasks have an optional `description` (longer worker instructions; `title` stays
-  short). Workers get it under the title in their prompt. `task` add/set accept `description` and
-  `subject`.
+  short). Workers get it under the title in their prompt (`src/engine/prompt.ts`). `task` add/set
+  accept `description` and `subject`.
 - Plan-time protected-path rule: `task` (every op, including `list`) and `wave` (before any worker
   starts) reject a task whose `ownedPaths` entry matches a `guards.protectedPaths` glob or is a
   glob (for example `**`) that covers a protected pattern's static prefix. The error names the task
@@ -34,15 +34,14 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   `failureHash`, `fullLogPath` per run) and `flaky: true` when a failed run was followed by a pass. Checks run with
   `NO_COLOR=1` and `FORCE_COLOR=0` unless `check.env` overrides them; ANSI escapes are stripped
   from captured output before redaction, logs, truncation, excerpts, and failure hashes.
-- Saved worker refs: before `wave` deletes a worker branch it keeps the commits at
-  `refs/loopsync/<runId>/<taskId>/a<n>[-N]` (an existing ref is never overwritten; the first free
-  `-2`, `-3`, ... suffix is used). When good worker commits are lost to a candidate
+- Saved worker refs (`src/engine/repair.ts`): before `wave` deletes a worker branch it keeps the
+  commits at `refs/loopsync/<runId>/<taskId>/a<n>[-N]` (an existing ref is never overwritten; the
+  first free `-2`, `-3`, ... suffix is used). When good worker commits are lost to a candidate
   reset, or when a failed attempt left uncommitted work that no other guard rejected, loopsync
   commits that work as a WIP commit and the task gets `savedRef` in `tasks.json`. Its next
-  attempt cherry-picks the saved
-  commits before the worker starts (the prompt says so; on conflict the worker starts clean and
-  the prompt names the ref). Commits rejected for protected paths are kept but never reused.
-  `clean` and `land` delete `refs/loopsync/<runId>/*`.
+  attempt cherry-picks the saved commits before the worker starts (the prompt says so; on
+  conflict the worker starts clean and the prompt names the ref). Commits rejected for protected
+  paths are kept but never reused. `clean` and `land` delete `refs/loopsync/<runId>/*`.
 - Worker report and typed verify failures: workers edit files, emit the WorkerReport, and exit;
   they do not run tests, typechecks, builds, or `loopsync verify` themselves (loopsync's Tier 1
   gate verifies after each worker exits and returns failures on the next attempt). Worker rules

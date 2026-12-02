@@ -45,6 +45,9 @@ Next work follows the milestones in `docs/MASTER_SPEC.md` §9.
 ```text
 src/bin/          CLI (loopsync.ts) and MCP stdio server (loopsync-mcp.ts)
 src/actions/      defineAction + one file per primitive; registry.ts exports all
+src/engine/       wave step graph (graph.ts: prepare → build → integrate → gate → receipt),
+                  steps/*.ts, repair.ts (failure hashes, retry decisions, saved refs),
+                  prompt.ts, envelopes.ts, types.ts, util.ts
 src/update/       self-update cache, releases, lock, build/smoke test, state
 src/adapters/     ecosystem detector, loopsync.json/yaml loader, shared types
 src/git/          drift (merge-tree), worktree lifecycle, gh wrapper
