@@ -28,7 +28,6 @@ Produce a plan that a fresh-context worker can execute without this conversation
      "baseBranch": "main",
      "currentWave": 0,
      "budget": {
-       "maxTurnsPerTask": 25,
        "maxTaskWallClockSec": 900,
        "maxRunWallClockSec": 3600,
        "maxRunUsd": 15
@@ -40,6 +39,7 @@ Produce a plan that a fresh-context worker can execute without this conversation
          "title": "Add parser",
          "dependsOn": [],
          "ownedPaths": ["src/parser/**"],
+         "context": ["src/parser.ts:1-120 parseDocument — parser entry to extend"],
          "status": "pending",
          "attempts": 0,
          "failureHashes": [],
@@ -54,6 +54,11 @@ Produce a plan that a fresh-context worker can execute without this conversation
    Keep `title` short. Put longer worker instructions in the optional `description`
    field; the worker gets it under the title in its prompt. The optional `subject`
    is the Conventional Commit subject for the worker commit.
+   Fill the optional `context` field for every task with 2-6 pointers of the form
+   `path:start-end symbol — why`, for example
+   `src/actions/wave.ts:428-500 buildWorkerPrompt — prompt builder to extend`.
+   Find them by reading the code during planning. The worker reads these ranges
+   first and must not spend the attempt exploring.
 6. `ownedPaths` must not overlap between tasks in the same wave. A later wave may
    extend paths owned by an earlier task it `dependsOn`.
 7. Add test work as tasks with their own `ownedPaths`. Do not rely on an implicit
@@ -70,4 +75,5 @@ Produce a plan that a fresh-context worker can execute without this conversation
 - Each acceptance criterion must map to at least one task. Name it in the task title.
 - Never place a protected path from `loopsync.json` in `ownedPaths`, and never a glob
   (for example `**` or `.github/**`) that covers one. `task` and `wave` reject such a task.
-- Prefer fewer, thicker tasks over many trivial ones. Keep each task under 25 turns.
+- Prefer fewer, thicker tasks over many trivial ones. Keep each task small enough for
+  one worker context window.
