@@ -69,8 +69,10 @@ npm run dev -- probe        # run the CLI from source
 npm run dev:mcp             # run the MCP server from source
 ```
 
-Keep the repo green: run `npm run typecheck && npm test` after each change. Node 22 or later
-(`engines.node` in `package.json`).
+loopsync workers do not run checks themselves: loopsync verification runs `npm run typecheck`,
+`npm test`, and `npm run build` after a worker exits. Humans and orchestrators run
+`npm run typecheck && npm test` before a commit. Node 22 or later (`engines.node` in
+`package.json`).
 
 ## Releases
 
