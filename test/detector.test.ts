@@ -239,18 +239,29 @@ describe("detectProject", () => {
     const config = await loadLoopsyncConfig(dir);
     expect(config?.wave.fanoutStaggerMs).toBe(5000);
     expect(config?.verification.tier2.enabled).toBe(false);
-    expect(config?.verification.tier3).toMatchObject({
-      enabled: false,
-      mode: "shadow",
-      minConfidence: 0.85,
-      evalLogPath: ".loopsync/judge-eval.jsonl",
-    });
+    expect(config?.review.mode).toBe("shadow");
     expect(config?.verification.extractor.enabled).toBe(false);
     expect(config?.harness.toolPruning).toMatchObject({
       enabled: false,
       threshold: 15,
       customTools: [],
     });
+  });
+
+  it("strips a retired verification block from old configs", async () => {
+    const retiredKey = ["tier", "3"].join("");
+    await writeFixture(
+      dir,
+      "loopsync.json",
+      JSON.stringify({
+        version: 1,
+        verification: { [retiredKey]: { enabled: true, mode: "gated" } },
+      })
+    );
+    const config = await loadLoopsyncConfig(dir);
+    expect(config).not.toBeNull();
+    expect(config?.review.mode).toBe("shadow");
+    expect(config?.verification).not.toHaveProperty(retiredKey);
   });
 
   it("strips retired guard and budget keys from old configs", async () => {

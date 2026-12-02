@@ -73,6 +73,23 @@ export const ciRerunRecordSchema = z.object({
   requestedAt: z.string(),
 });
 
+export const engineReviewCriterionSchema = z.object({
+  id: z.string(),
+  verdict: z.enum(["pass", "fail"]),
+  reason: z.string(),
+});
+
+export const engineReviewSchema = z.object({
+  mode: z.enum(["shadow", "gated"]),
+  verdict: z.enum(["approve", "block", "error", "skipped"]),
+  sha: z.string(),
+  harness: z.string().optional(),
+  model: z.string().optional(),
+  criteria: z.array(engineReviewCriterionSchema).default([]),
+  summary: z.string(),
+  reviewedAt: z.string(),
+});
+
 export const runLayoutSchema = z.enum(["in-place", "sibling"]);
 export type RunLayout = z.infer<typeof runLayoutSchema>;
 
@@ -113,6 +130,8 @@ export const runStateSchema = z.object({
   landedSha: z.string().optional(),
   landedAt: z.string().optional(),
   review: landReviewSchema.optional(),
+  /** Verdict from the engine review step run after a passing wave gate. */
+  engineReview: engineReviewSchema.optional(),
   updatedAt: z.string().default(() => new Date().toISOString()),
 });
 
@@ -173,24 +192,6 @@ export const tier2ReceiptSchema = z.object({
   anomalies: z.array(tier2AnomalySchema).default([]),
 });
 
-export const tier3VerdictSchema = z.object({
-  criterionId: z.string().min(1),
-  verdict: z.enum(["pass", "fail", "uncertain"]),
-  confidence: z.number().min(0).max(1),
-  evidenceRefs: z.array(z.string()).default([]),
-  rationale: z.string().optional(),
-});
-
-export const tier3ReceiptSchema = z.object({
-  mode: z.enum(["shadow", "gated"]),
-  model: z.string().default(""),
-  overallVerdict: z.enum(["pass", "fail", "escalate", "skipped"]),
-  verdicts: z.array(tier3VerdictSchema).default([]),
-  latencyMs: z.number().nonnegative().default(0),
-  estimatedCostUsd: z.number().nonnegative().default(0),
-  reason: z.string().optional(),
-});
-
 export const receiptSchema = z.object({
   sha: z.string().min(1),
   runId: z.string().default(""),
@@ -201,7 +202,6 @@ export const receiptSchema = z.object({
   drift: driftReceiptSchema,
   tier1: z.array(tier1ReceiptEntrySchema).default([]),
   tier2: tier2ReceiptSchema.optional(),
-  tier3: tier3ReceiptSchema.optional(),
   guard: guardReceiptSchema.optional(),
   baseSha: z.string().optional(),
   /** "quick" when any Tier 1 check ran its quick command; absent on old receipts (full). */
@@ -223,8 +223,8 @@ export type VerificationReceipt = z.infer<typeof receiptSchema>;
 export type Tier2Anomaly = z.infer<typeof tier2AnomalySchema>;
 export type RuntimeArtifact = z.infer<typeof runtimeArtifactSchema>;
 export type Tier2Receipt = z.infer<typeof tier2ReceiptSchema>;
-export type Tier3Verdict = z.infer<typeof tier3VerdictSchema>;
-export type Tier3Receipt = z.infer<typeof tier3ReceiptSchema>;
+export type EngineReviewCriterion = z.infer<typeof engineReviewCriterionSchema>;
+export type EngineReview = z.infer<typeof engineReviewSchema>;
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
@@ -549,33 +549,6 @@ export function renderReceiptMarkdown(receipt: VerificationReceipt): string {
         lines.push(
           `| ${markdownCell(anomaly.severity)} | ${markdownCell(anomaly.source)} | ` +
             `${markdownCell(anomaly.message)} |`
-        );
-      }
-    }
-  }
-
-  if (parsed.tier3) {
-    const tier3 = parsed.tier3;
-    lines.push(
-      "",
-      "### Tier 3 — evidence judge",
-      "",
-      `Mode: ${tier3.mode}`,
-      `Verdict: ${tier3.overallVerdict}${tier3.reason ? ` (${markdownCell(tier3.reason)})` : ""}`,
-      `Model: ${markdownCell(tier3.model || "—")}`,
-      `Latency: ${Math.round(tier3.latencyMs)}ms, estimated cost: $${tier3.estimatedCostUsd}`
-    );
-    if (tier3.verdicts.length > 0) {
-      lines.push(
-        "",
-        "| Criterion | Verdict | Confidence | Evidence | Rationale |",
-        "| :--- | :--- | ---: | :--- | :--- |"
-      );
-      for (const verdict of tier3.verdicts) {
-        lines.push(
-          `| ${markdownCell(verdict.criterionId)} | ${markdownCell(verdict.verdict)} | ` +
-            `${verdict.confidence} | ${markdownCell(verdict.evidenceRefs.join(", ") || "—")} | ` +
-            `${markdownCell(verdict.rationale ?? "—")} |`
         );
       }
     }

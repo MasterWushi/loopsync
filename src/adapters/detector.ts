@@ -51,25 +51,12 @@ export const tier2ConfigSchema = z.object({
 
 export type Tier2Config = z.infer<typeof tier2ConfigSchema>;
 
-export const DEFAULT_JUDGE_API_KEY_ENV = "LOOPSYNC_JUDGE_API_KEY";
-export const DEFAULT_JUDGE_EVAL_LOG_PATH = ".loopsync/judge-eval.jsonl";
-
-export const tier3ConfigSchema = z.object({
-  enabled: z.boolean().default(false),
-  mode: z.enum(["shadow", "gated"]).default("shadow"),
-  /** OpenAI-compatible endpoint base, for example https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1 */
-  baseUrl: z.string().min(1).optional(),
-  model: z.string().min(1).optional(),
-  apiKeyEnv: z.string().min(1).default(DEFAULT_JUDGE_API_KEY_ENV),
-  minConfidence: z.number().min(0).max(1).default(0.85),
-  /** Cross-family model used only when the primary verdict is uncertain or below minConfidence. */
-  fallbackModel: z.string().min(1).optional(),
-  timeoutMs: z.number().int().positive().default(10000),
-  evalLogPath: z.string().min(1).default(DEFAULT_JUDGE_EVAL_LOG_PATH),
-  costPerCallUsd: z.number().nonnegative().default(0),
+/** Engine review: an independent reviewer agent runs after a passing wave gate. */
+export const reviewConfigSchema = z.object({
+  mode: z.enum(["off", "shadow", "gated"]).default("shadow"),
 });
 
-export type Tier3Config = z.infer<typeof tier3ConfigSchema>;
+export type ReviewMode = z.infer<typeof reviewConfigSchema>["mode"];
 
 export const DEFAULT_EXTRACTOR_API_KEY_ENV = "LOOPSYNC_EXTRACTOR_API_KEY";
 export const DEFAULT_ROUTER_API_KEY_ENV = "LOOPSYNC_ROUTER_API_KEY";
@@ -77,7 +64,7 @@ export const DEFAULT_ROUTER_API_KEY_ENV = "LOOPSYNC_ROUTER_API_KEY";
 /** System 1 log extraction: turn a long failing log into a compact failure list. */
 export const extractorConfigSchema = z.object({
   enabled: z.boolean().default(false),
-  /** OpenAI-compatible endpoint base, same shape as `verification.tier3.baseUrl`. */
+  /** OpenAI-compatible endpoint base, for example https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1 */
   baseUrl: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   apiKeyEnv: z.string().min(1).default(DEFAULT_EXTRACTOR_API_KEY_ENV),
@@ -224,10 +211,10 @@ export const loopsyncConfigSchema = z.object({
         .array(z.string().min(1))
         .default([...DEFAULT_QUICK_FULL_SUITE_PATTERNS]),
       tier2: tier2ConfigSchema.default({}),
-      tier3: tier3ConfigSchema.default({}),
       extractor: extractorConfigSchema.default({}),
     })
     .default({}),
+  review: reviewConfigSchema.default({}),
   worktree: z
     .object({
       setup: z

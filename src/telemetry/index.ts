@@ -16,7 +16,7 @@ export type TelemetryEventKind =
   | "redaction"
   | "retry"
   | "circuit.abort"
-  | "judge.verdict"
+  | "review.verdict"
   | "receipt.written"
   | "pr.open"
   | "land"
@@ -26,7 +26,7 @@ export type TelemetryEventKind =
   | "transcript.missing";
 
 /** Label kinds in `outcomes.jsonl`. */
-export type TelemetryOutcomeKind = "review" | "land" | "ci" | "judge_label" | "reverted";
+export type TelemetryOutcomeKind = "review" | "land" | "ci" | "reverted";
 
 export interface TelemetryContextInput {
   readonly repoRoot: string;
