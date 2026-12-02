@@ -43,6 +43,17 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   commits before the worker starts (the prompt says so; on conflict the worker starts clean and
   the prompt names the ref). Commits rejected for protected paths are kept but never reused.
   `clean` and `land` delete `refs/loopsync/<runId>/*`.
+- Worker report and typed verify failures: worker rules ask each worker to end its final message
+  with one fenced `json` WorkerReport — `{"status": "done" | "partial" | "blocked", "summary":
+  "<max 500 chars>", "changedFiles": ["<path>"], "notes": "<optional, max 1000 chars>"}`.
+  `parseWorkerReport` (`src/engine/envelopes.ts`) takes the last fenced `json` block, else the last
+  balanced top-level JSON object, from the worker stdout and never throws. Tolerant mode: a missing
+  or invalid report does not change an attempt's outcome, retry count, or failure hash.
+  `wave` writes `logs/wave-<n>-verify.json` beside the human-readable `logs/wave-<n>-verify.log`:
+  a redacted array of failure envelopes (`source` `tier1|guard|drift`, `checkId`, `command`,
+  `exitCode`, `failureHash`, `failures` — up to 20 lines of at most 300 chars — `fullLogPath`).
+  The next retry prompt's "Last candidate verification failure" section renders from those
+  envelopes (capped at 1600 chars); passed checks and the full receipt JSON never appear.
 - `.loopsync/judge-eval.jsonl` — Tier 3 shadow-mode evaluation log.
 - `.loopsync/worktrees/<run-id>/` — isolated git worktrees.
 - Run layouts (`state.json` `layout`; missing means `sibling`). `start` takes
@@ -66,7 +77,11 @@ Detail moved out of `AGENTS.md` to keep it within the 120-line cap
   `telemetry.degraded`, `transcript.missing`; `wave.start` has `taskCount` and `attempts`, task id
   to attempt number) and
   `outcomes.jsonl` (labels: `review`, `land`, `ci`, `judge_label`, `reverted`). Every record has `schema: 1`,
-  `ts`, `runId`, `kind`, and `taskId`, `attempt`, `wave`, `gitSha` when known. `snapshot/` holds
+  `ts`, `runId`, `kind`, and `taskId`, `attempt`, `wave`, `gitSha` when known. `attempt.end`
+  always carries `envelope_valid` (boolean; false when the report is missing or invalid, including
+  launch failures and empty output) and carries `envelopeClaimMismatch` (`claimedNotChanged`,
+  `changedNotClaimed`) only when a valid report's `changedFiles` differ from the attempt's changed
+  paths; both are telemetry only and never change the attempt outcome. `snapshot/` holds
   copies of `SPEC.md`, `tasks.json`, `state.json`, `receipts/`, and `logs/`, taken by `land` and
   before `clean` removes the run directory. `clean` never deletes this directory. Defaults:
   metadata on, content off, every string redacted, nothing leaves the machine. Details:
