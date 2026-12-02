@@ -57,7 +57,15 @@ describe("harness capabilities and isolation", () => {
       const { capabilities } = getHarness(name);
       expect(capabilities.authLane).toBe("oauth_cli");
       expect(capabilities.supportsNativeReadOnlySandbox).toBe(name === "codex");
+      expect(capabilities.supportsReasoningEffort).toBe(name !== "opencode");
     }
+    expect(getHarness("claude").capabilities.allowedReasoningEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
     expect(getHarness("codex").capabilities.allowedReasoningEfforts).toEqual([
       "low",
       "medium",
@@ -65,6 +73,15 @@ describe("harness capabilities and isolation", () => {
       "xhigh",
       "max",
       "ultra",
+    ]);
+    expect(getHarness("pi").capabilities.allowedReasoningEfforts).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
     ]);
     expect([...CODEX_REASONING_EFFORTS]).not.toContain("none");
   });
@@ -77,9 +94,14 @@ describe("harness capabilities and isolation", () => {
     const dropped = dropUnsupportedReasoningEffort(codex, "none", "codex");
     expect(dropped.reasoningEffort).toBeUndefined();
     expect(dropped.warning).toMatch(/Dropped reasoningEffort "none" for codex/);
+    expect(
+      dropUnsupportedReasoningEffort(getHarness("claude").capabilities, "xhigh", "claude")
+    ).toEqual({ reasoningEffort: "xhigh" });
     const pi = dropUnsupportedReasoningEffort(getHarness("pi").capabilities, "high", "pi");
-    expect(pi.reasoningEffort).toBeUndefined();
-    expect(pi.warning).toMatch(/pi/);
+    expect(pi).toEqual({ reasoningEffort: "high" });
+    const piDropped = dropUnsupportedReasoningEffort(getHarness("pi").capabilities, "none", "pi");
+    expect(piDropped.reasoningEffort).toBeUndefined();
+    expect(piDropped.warning).toMatch(/pi/);
     expect(dropUnsupportedReasoningEffort(codex, undefined)).toEqual({});
   });
 

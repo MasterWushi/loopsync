@@ -12,6 +12,8 @@ export interface PiLaunchOptions {
   model?: string;
   /** Provider to search for `--model` (`--provider <name>`); needs a model. */
   provider?: string;
+  /** Reasoning effort for `--thinking`; absent leaves the Pi default. */
+  reasoningEffort?: string;
   inheritUserSettings?: boolean;
   /** Path of the `pi-opencode-go-cache` extension, loaded with `-e` (isolated mode only). */
   extensionPath?: string;
@@ -88,6 +90,9 @@ export function buildPiArgv(options: PiLaunchOptions): string[] {
       args.push("--provider", options.provider);
     }
     args.push("--model", options.model);
+  }
+  if (options.reasoningEffort) {
+    args.push("--thinking", options.reasoningEffort);
   }
   if (options.mode === "plan") {
     args.push("--tools", "read");

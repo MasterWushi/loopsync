@@ -8,6 +8,8 @@ export interface CodexLaunchOptions {
   /** `true` uses a read-only sandbox for planning; `false` allows workspace writes. */
   planning?: boolean;
   inheritUserSettings?: boolean;
+  /** Reasoning effort for `-c model_reasoning_effort=...`; absent leaves the Codex default. */
+  reasoningEffort?: string;
   /** Additional MCP servers selected by tool pruning. `loopsync` always wins. */
   extraMcpServers?: McpServerDefinitions;
 }
@@ -51,6 +53,9 @@ function buildCodexSpawn(options: CodexLaunchOptions): {
       "--sandbox",
       options.planning ? "read-only" : "workspace-write",
       "--json",
+      ...(options.reasoningEffort
+        ? ["-c", `model_reasoning_effort=${options.reasoningEffort}`]
+        : []),
       ...mcp.args,
       options.prompt,
     ],
@@ -66,6 +71,7 @@ export function buildCodexHarnessArgv(options: HarnessLaunchOptions): HarnessCom
     prompt: options.prompt,
     planning: options.mode === "plan",
     inheritUserSettings: options.inheritUserSettings,
+    ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     ...(options.extraMcpServers ? { extraMcpServers: options.extraMcpServers } : {}),
   });
   return {

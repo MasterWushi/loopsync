@@ -19,6 +19,8 @@ export interface ClaudeLaunchOptions {
   extraAllowedTools?: readonly string[];
   /** Model id for `--model`; absent leaves the Claude Code default. */
   model?: string;
+  /** Reasoning effort for `--effort`; absent leaves the Claude Code default. */
+  reasoningEffort?: string;
   /** Settings file passed as `--settings` (the per-worker file, or telemetry hooks). */
   settingsPath?: string;
 }
@@ -139,6 +141,7 @@ export function buildClaudeArgv(options: ClaudeLaunchOptions): string[] {
     String(options.maxBudgetUsd ?? 15),
     ...(allowedTools.length ? ["--allowedTools", allowedTools.join(",")] : []),
     ...(options.model ? ["--model", options.model] : []),
+    ...(options.reasoningEffort ? ["--effort", options.reasoningEffort] : []),
   ];
 }
 
@@ -173,6 +176,7 @@ export function buildClaudeHarnessArgv(options: HarnessLaunchOptions): HarnessCo
       inheritUserSettings: options.inheritUserSettings,
       ...(settingsPath ? { settingsPath } : {}),
       ...(options.model ? { model: options.model } : {}),
+      ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
       ...(options.mode === "plan"
         ? {}
         : {

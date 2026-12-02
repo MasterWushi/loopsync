@@ -36,6 +36,11 @@ export interface HarnessLaunchOptions {
   /** Optional provider name; harnesses that support it pair it with `model`. */
   provider?: string;
   /**
+   * Optional reasoning effort. Each harness renders it with its own flag: Claude `--effort`,
+   * Codex `-c model_reasoning_effort=...`, Pi `--thinking`. Harnesses without one ignore it.
+   */
+  reasoningEffort?: string;
+  /**
    * When true, let the CLI load the user's personal settings, MCP servers, hooks, and plugins.
    * Default false: a headless worker sees loopsync's MCP server only.
    */

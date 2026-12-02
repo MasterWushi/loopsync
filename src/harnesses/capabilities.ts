@@ -3,9 +3,23 @@ import type { HarnessCapabilities } from "./types.js";
 /** Reasoning efforts `gpt-6.2-sol` accepts through Codex (it rejects `none`). */
 export const CODEX_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 
+/** Reasoning efforts the Claude Code CLI accepts through `--effort`. */
+export const CLAUDE_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/** Reasoning efforts Pi accepts through `--thinking`. */
+export const PI_REASONING_EFFORTS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
 export const CLAUDE_CAPABILITIES: HarnessCapabilities = {
-  supportsReasoningEffort: false,
-  allowedReasoningEfforts: [],
+  supportsReasoningEffort: true,
+  allowedReasoningEfforts: [...CLAUDE_REASONING_EFFORTS],
   supportsNativeReadOnlySandbox: false,
   supportsJsonSchema: true,
   authLane: "oauth_cli",
@@ -20,8 +34,8 @@ export const CODEX_CAPABILITIES: HarnessCapabilities = {
 };
 
 export const PI_CAPABILITIES: HarnessCapabilities = {
-  supportsReasoningEffort: false,
-  allowedReasoningEfforts: [],
+  supportsReasoningEffort: true,
+  allowedReasoningEfforts: [...PI_REASONING_EFFORTS],
   supportsNativeReadOnlySandbox: false,
   supportsJsonSchema: false,
   authLane: "oauth_cli",

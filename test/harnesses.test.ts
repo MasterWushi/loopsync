@@ -316,6 +316,106 @@ describe("harness launchers", () => {
   });
 });
 
+describe("harness reasoning effort", () => {
+  const base = {
+    cwd: "/repo/.loopsync/worktrees/r--T1",
+    prompt: "p",
+    mode: "work" as const,
+    timeoutSec: 60,
+    mcpConfigDir: "/tmp/mcp",
+    logPath: "/tmp/log",
+  };
+
+  it("passes Claude --effort only when reasoningEffort is set", () => {
+    const args = getHarness("claude").buildArgv({ ...base, reasoningEffort: "xhigh" }).args;
+    expect(args[args.indexOf("--effort") + 1]).toBe("xhigh");
+    expect(args.filter((arg) => arg === "--effort")).toHaveLength(1);
+    expect(getHarness("claude").buildArgv(base).args).not.toContain("--effort");
+    expect(
+      buildClaudeArgv({
+        prompt: "p",
+        cwd: "/r",
+        mcpConfigPath: "/m.json",
+        reasoningEffort: "high",
+      })
+    ).toEqual([
+      "-p",
+      "p",
+      "--mcp-config",
+      "/m.json",
+      "--setting-sources",
+      "",
+      "--strict-mcp-config",
+      "--permission-mode",
+      "dontAsk",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--max-budget-usd",
+      "15",
+      "--effort",
+      "high",
+    ]);
+  });
+
+  it("passes Codex -c model_reasoning_effort only when reasoningEffort is set", () => {
+    const args = getHarness("codex").buildArgv({ ...base, reasoningEffort: "max" }).args;
+    const index = args.indexOf("model_reasoning_effort=max");
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(args[index - 1]).toBe("-c");
+    expect(args.filter((arg) => arg.startsWith("model_reasoning_effort="))).toHaveLength(1);
+    expect(getHarness("codex").buildArgv(base).args.join("\n")).not.toContain(
+      "model_reasoning_effort"
+    );
+    expect(buildCodexArgv({ prompt: "p", reasoningEffort: "high" })).toContain(
+      "model_reasoning_effort=high"
+    );
+  });
+
+  it("passes Pi --thinking only when reasoningEffort is set", () => {
+    const args = getHarness("pi").buildArgv({ ...base, reasoningEffort: "minimal" }).args;
+    expect(args[args.indexOf("--thinking") + 1]).toBe("minimal");
+    expect(args.filter((arg) => arg === "--thinking")).toHaveLength(1);
+    expect(getHarness("pi").buildArgv(base).args).not.toContain("--thinking");
+    const plan = buildPiArgv({ prompt: "p", mode: "plan", reasoningEffort: "off" });
+    expect(plan[plan.indexOf("--thinking") + 1]).toBe("off");
+  });
+
+  it("ignores reasoningEffort on OpenCode", () => {
+    expect(getHarness("opencode").buildArgv({ ...base, reasoningEffort: "high" })).toEqual(
+      getHarness("opencode").buildArgv(base)
+    );
+  });
+
+  it("lists the allowed reasoning efforts per harness", () => {
+    expect(getHarness("claude").capabilities.allowedReasoningEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(getHarness("codex").capabilities.allowedReasoningEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra",
+    ]);
+    expect(getHarness("pi").capabilities.allowedReasoningEfforts).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(getHarness("opencode").capabilities.allowedReasoningEfforts).toEqual([]);
+  });
+});
+
 describe("claude worker permissions", () => {
   const base = {
     cwd: "/repo/.loopsync/worktrees/r--T1",
