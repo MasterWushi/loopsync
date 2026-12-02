@@ -168,7 +168,7 @@ function buildReviewPrompt(options: {
     "# loopsync reviewer rules",
     "- You are an independent reviewer. You run read-only in a fresh worktree.",
     "- Do not edit files, do not commit, and do not change the worktree in any way.",
-    "- Judge only the acceptance criteria below against the diff.",
+    "- Evaluate only the acceptance criteria below against the diff.",
     "- Be strict: a criterion passes only when the diff demonstrably satisfies it.",
     "",
     "# Acceptance criteria",
