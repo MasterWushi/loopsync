@@ -8,6 +8,7 @@ import {
   DEFAULT_MAX_RENDER_CHARS,
   failureEnvelopeSchema,
   failureEnvelopesFromReceipt,
+  parseWorkerReport,
   renderFailureEnvelopes,
   type FailureEnvelope,
 } from "../engine/envelopes.js";
@@ -901,6 +902,42 @@ async function launchWorker(
   return outcome;
 }
 
+/** The worker's report text: stdout when it has content, else the loud log excerpt. */
+function workerReportText(result: HarnessResult | undefined): string {
+  if (!result) {
+    return "";
+  }
+  return result.stdout && result.stdout.trim() !== "" ? result.stdout : result.excerpt;
+}
+
+/** Repo-relative path comparison for report claims; tolerant of `./` and `\` spellings. */
+function normalizeClaimPath(path: string): string {
+  return path.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
+interface EnvelopeClaimMismatch {
+  claimedNotChanged: string[];
+  changedNotClaimed: string[];
+}
+
+/**
+ * Files a valid WorkerReport claims but did not change, and changed files it did not claim.
+ * Undefined when the sets agree. Telemetry only: never decides an outcome.
+ */
+function envelopeClaimMismatch(
+  claimed: string[],
+  changed: string[]
+): EnvelopeClaimMismatch | undefined {
+  const claimedSet = new Set(claimed.map(normalizeClaimPath).filter((path) => path.length > 0));
+  const changedSet = new Set(changed.map(normalizeClaimPath).filter((path) => path.length > 0));
+  const claimedNotChanged = [...claimedSet].filter((path) => !changedSet.has(path));
+  const changedNotClaimed = [...changedSet].filter((path) => !claimedSet.has(path));
+  if (claimedNotChanged.length === 0 && changedNotClaimed.length === 0) {
+    return undefined;
+  }
+  return { claimedNotChanged, changedNotClaimed };
+}
+
 async function emitWorkerTelemetry(
   telemetry: TelemetryContext,
   attempt: WorkerOutcome & { result?: HarnessResult },
@@ -914,12 +951,20 @@ async function emitWorkerTelemetry(
   for (const trip of attempt.guardTrips ?? []) {
     await emitEvent(telemetry, "guard.trip", { guard: trip.guard, paths: trip.paths });
   }
+  // Compliance telemetry only: a missing or invalid report never changes the attempt outcome.
+  const parsedReport = parseWorkerReport(workerReportText(result));
+  const report = parsedReport.valid ? parsedReport.report : undefined;
+  const claimMismatch = report
+    ? envelopeClaimMismatch(report.changedFiles, attempt.changedPaths ?? [])
+    : undefined;
   await emitEvent(telemetry, "attempt.end", {
     ...attemptRoleFields(identity),
     exitCode: result?.exitCode ?? null,
     timedOut: result?.timedOut ?? false,
     durationMs: result?.durationMs ?? elapsedMs,
     outcome: attempt.ok ? "passed" : result ? "failed" : "launch_failed",
+    envelope_valid: parsedReport.valid,
+    ...(claimMismatch ? { envelopeClaimMismatch: claimMismatch } : {}),
     ...(attempt.failureHash ? { failureHash: attempt.failureHash } : {}),
   });
 }

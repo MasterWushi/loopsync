@@ -111,6 +111,46 @@ async function writeFakeHarness(root: string): Promise<string> {
   return path;
 }
 
+/**
+ * Fake Claude that also prints the report registered for its task id to stdout. Tasks with
+ * no registered report end without one, like a worker that ignored the WorkerReport rule.
+ */
+async function writeReportHarness(
+  root: string,
+  reports: Record<string, string>
+): Promise<string> {
+  const path = join(root, "fake-claude-report.sh");
+  const cases: string[] = [];
+  for (const [taskId, report] of Object.entries(reports)) {
+    const reportPath = join(root, `report-${taskId}.json`);
+    await writeFile(reportPath, report);
+    cases.push(`  ${taskId}) cat ${JSON.stringify(reportPath)} ;;`);
+  }
+  await writeFile(
+    path,
+    [
+      "#!/bin/sh",
+      "set -eu",
+      'printf "%s\\n" "$@" > "$(pwd).argv"',
+      "dir=$(pwd)",
+      "task=${dir##*--}",
+      'printf "work\\n" > "task-$task.txt"',
+      "git add -A",
+      'git -c user.name=fake -c user.email=fake@example.test commit -m "fake" >/dev/null',
+      'case "$task" in',
+      ...cases,
+      "esac",
+      "",
+    ].join("\n")
+  );
+  await chmod(path, 0o755);
+  return path;
+}
+
+function fencedReport(report: Record<string, unknown>): string {
+  return ["```json", JSON.stringify(report), "```", ""].join("\n");
+}
+
 async function runWave(repo: string) {
   return executeWave(
     waveInputSchema.parse({ runId: RUN_ID, harness: "claude", maxWorkers: 4 }),
@@ -263,6 +303,122 @@ describe("wave and verify telemetry", () => {
 
     const raw = await readFile(telemetryStreamPath(fixture.repo, RUN_ID, "events"), "utf8");
     expect(raw).not.toContain(SECRET);
+  });
+
+  it("records envelope_valid when a worker report matches its changes", async () => {
+    const fixture = await setupRun(root, [{ id: "T1", title: "Reports what it changed" }]);
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeReportHarness(root, {
+      T1: fencedReport({
+        status: "done",
+        summary: "changed the task file",
+        changedFiles: ["task-T1.txt"],
+      }),
+    });
+
+    const result = await runWave(fixture.repo);
+    expect(result.action).toBe("advanced");
+
+    const end = (await readEvents(fixture.repo)).find((event) => event.kind === "attempt.end");
+    expect(end).toMatchObject({
+      taskId: "T1",
+      attempt: 1,
+      outcome: "passed",
+      envelope_valid: true,
+    });
+    expect(end).not.toHaveProperty("envelopeClaimMismatch");
+  });
+
+  it("keeps the attempt outcome and failure hash when the report is missing or invalid", async () => {
+    const fixture = await setupRun(root, [
+      { id: "T1", title: "No report" },
+      { id: "T2", title: "Malformed report" },
+    ]);
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeReportHarness(root, {
+      T2: fencedReport({ status: "not-a-status", summary: "malformed" }),
+    });
+
+    const result = await runWave(fixture.repo);
+    expect(result.action).toBe("advanced");
+
+    const events = await readEvents(fixture.repo);
+    const ends = events.filter((event) => event.kind === "attempt.end");
+    const endFor = (taskId: string) => ends.find((event) => event.taskId === taskId);
+    expect(endFor("T1")).toMatchObject({ outcome: "passed", envelope_valid: false });
+    expect(endFor("T2")).toMatchObject({ outcome: "passed", envelope_valid: false });
+    for (const end of ends) {
+      expect(end).not.toHaveProperty("failureHash");
+      expect(end).not.toHaveProperty("envelopeClaimMismatch");
+    }
+    expect(events.filter((event) => event.kind === "retry")).toHaveLength(0);
+  });
+
+  it("keeps a failed attempt's outcome, failure hash and retry when there is no report", async () => {
+    const fixture = await setupRun(root, [
+      { id: "T1", title: "Fails the owned-path guard", ownedPaths: ["src/**"] },
+    ]);
+
+    const result = await runWave(fixture.repo);
+    expect(result.action).toBe("failed");
+
+    const events = await readEvents(fixture.repo);
+    const end = events.find((event) => event.kind === "attempt.end");
+    expect(end).toMatchObject({ taskId: "T1", attempt: 1, outcome: "failed", envelope_valid: false });
+    expect(typeof end?.failureHash).toBe("string");
+    expect(events.filter((event) => event.kind === "retry")).toEqual([
+      expect.objectContaining({
+        taskId: "T1",
+        attempt: 1,
+        failureHash: end?.failureHash,
+        nextAttempt: 2,
+      }),
+    ]);
+  });
+
+  it("records envelopeClaimMismatch when a valid report claims the wrong files", async () => {
+    const fixture = await setupRun(root, [
+      { id: "T1", title: "Claims an extra file" },
+      { id: "T2", title: "Forgets its changed file" },
+    ]);
+    process.env.LOOPSYNC_CLAUDE_BIN = await writeReportHarness(root, {
+      T1: fencedReport({
+        status: "done",
+        summary: "claims an extra file",
+        changedFiles: ["task-T1.txt", "src/ghost.ts"],
+      }),
+      T2: fencedReport({ status: "partial", summary: "forgot to list the file", changedFiles: [] }),
+    });
+
+    const result = await runWave(fixture.repo);
+    expect(result.action).toBe("advanced");
+
+    const ends = (await readEvents(fixture.repo)).filter((event) => event.kind === "attempt.end");
+    const endFor = (taskId: string) => ends.find((event) => event.taskId === taskId);
+    expect(endFor("T1")).toMatchObject({
+      outcome: "passed",
+      envelope_valid: true,
+      envelopeClaimMismatch: { claimedNotChanged: ["src/ghost.ts"], changedNotClaimed: [] },
+    });
+    expect(endFor("T2")).toMatchObject({
+      outcome: "passed",
+      envelope_valid: true,
+      envelopeClaimMismatch: { claimedNotChanged: [], changedNotClaimed: ["task-T2.txt"] },
+    });
+  });
+
+  it("records envelope_valid false when the worker fails to launch", async () => {
+    const fixture = await setupRun(root, [{ id: "T1", title: "Never starts" }]);
+    process.env.LOOPSYNC_CLAUDE_BIN = join(root, "missing-claude-binary");
+
+    const result = await runWave(fixture.repo);
+    expect(result.action).toBe("failed");
+
+    const end = (await readEvents(fixture.repo)).find((event) => event.kind === "attempt.end");
+    expect(end).toMatchObject({
+      taskId: "T1",
+      outcome: "launch_failed",
+      envelope_valid: false,
+    });
+    expect(end).not.toHaveProperty("envelopeClaimMismatch");
   });
 
   it("records circuit.abort when a task reaches maxWaveRetries", async () => {
