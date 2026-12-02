@@ -1,8 +1,7 @@
-import { access, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { defineAction, type ActionContext } from "./define-action.js";
 import { runVerify, type VerifyResult } from "./verify.js";
-import { failureEnvelopesFromReceipt } from "../engine/envelopes.js";
 import { buildWorkerPrompt } from "../engine/prompt.js";
 import {
   applyFailures,
@@ -19,6 +18,9 @@ import {
   runWorkers,
   saveWorkerRef,
 } from "../engine/steps/build.js";
+import { inPlaceRollbackProblem, resetCandidate, writeVerifyFailureLog } from "../engine/steps/gate.js";
+import { integrateOutcome } from "../engine/steps/integrate.js";
+import { cleanupWorkers } from "../engine/steps/receipt.js";
 import {
   DEFAULT_LOOPSYNC_CONFIG,
   detectProject,
@@ -35,8 +37,6 @@ import {
 import {
   matchesGlob,
   assertNoProtectedOwnedPaths,
-  redactSecrets,
-  redactSecretsCounted,
 } from "../guards/circuit-breaker.js";
 import { getHarness } from "../harnesses/index.js";
 import { effectiveWorkerCount } from "../scheduler/ram.js";
@@ -51,17 +51,14 @@ import {
   readTasks,
   runDirectory,
   writeExecutionMd,
-  writeFileAtomic,
   writeRunState,
   writeTasks,
   type Task,
-  type VerificationReceipt,
 } from "../state/store.js";
 import {
   childTelemetryContext,
   createTelemetryContext,
   emitEvent,
-  emitRedaction,
   type TelemetryContext,
 } from "../telemetry/index.js";
 import { startTelemetryReceiver, type TelemetryReceiver } from "../telemetry/receiver.js";
@@ -70,7 +67,6 @@ import {
   assertSafeTaskId,
   attemptRoleFields,
   claudeTelemetrySettingsPath,
-  commandOutput,
   errorMessage,
   readOptional,
   redactPlannedCommand,
@@ -105,151 +101,6 @@ export type {
   WaveVerifySummary,
   WaveTaskStatus,
 };
-
-/** Cherry-pick one worker's commits; abort only this pick when it conflicts. */
-async function integrateOutcome(
-  outcome: WorkerOutcome,
-  candidatePath: string
-): Promise<WorkerOutcome> {
-  if (!outcome.ok) {
-    return outcome;
-  }
-  try {
-    await gitOutput(candidatePath, ["cherry-pick", ...outcome.commits]);
-    const commitSha = await currentHeadSha(candidatePath);
-    return { ...outcome, commitSha };
-  } catch (error) {
-    const detail = redactSecrets(commandOutput(error));
-    try {
-      await gitOutput(candidatePath, ["cherry-pick", "--abort"]);
-    } catch {
-      // No sequencer state to abort; the reset below still restores the candidate.
-    }
-    return {
-      task: outcome.task,
-      ok: false,
-      commits: [],
-      reason: `Cherry-pick failed: ${detail}`,
-      failureHash: hashText(detail, candidatePath),
-    };
-  }
-}
-
-/** `git reset --hard` is only ever called after the candidate worktree is asserted. */
-async function resetCandidate(candidatePath: string, sha: string): Promise<void> {
-  await assertInsideWorktree(candidatePath, candidatePath);
-  try {
-    await gitOutput(candidatePath, ["cherry-pick", "--abort"]);
-  } catch {
-    // Nothing in progress.
-  }
-  await gitOutput(candidatePath, ["reset", "--hard", sha]);
-}
-
-/**
- * Why an in-place candidate must not be reset, or null when it is safe. The reset is safe only
- * while the candidate is on its branch, HEAD is the tip loopsync made, and preWaveSha is an
- * ancestor, so `reset --hard preWaveSha` drops only this wave's commits.
- */
-async function inPlaceRollbackProblem(
-  candidatePath: string,
-  branch: string,
-  preWaveSha: string,
-  loopsyncTip: string
-): Promise<string | null> {
-  const current = (await gitOutput(candidatePath, ["branch", "--show-current"])).trim();
-  if (current !== branch) {
-    return `the checkout is on ${current || "a detached HEAD"}, not ${branch}`;
-  }
-  const head = await currentHeadSha(candidatePath);
-  if (head !== loopsyncTip) {
-    return `HEAD moved to ${head}, not the loopsync commit ${loopsyncTip}`;
-  }
-  try {
-    await gitOutput(candidatePath, ["merge-base", "--is-ancestor", preWaveSha, head]);
-  } catch {
-    return `${preWaveSha} is not an ancestor of HEAD`;
-  }
-  return null;
-}
-
-async function writeVerifyFailureLog(
-  repoRoot: string,
-  runId: string,
-  wave: number,
-  receipt: VerificationReceipt,
-  telemetry: TelemetryContext
-): Promise<string> {
-  const lines: string[] = [];
-  for (const check of receipt.tier1) {
-    if (!check.passed) {
-      lines.push(`## ${check.id} (exit ${check.exitCode})\n${check.excerpt}`);
-    }
-  }
-  if (receipt.guard && !receipt.guard.ok) {
-    lines.push(`## Diff guard\n${receipt.guard.violations.join("\n")}`);
-  }
-  if (receipt.drift.status === "conflicted") {
-    lines.push(`## Drift\n${receipt.drift.conflictedFiles.join("\n")}`);
-  }
-  const target = join(logsDir(repoRoot, runId), `wave-${wave}-verify.log`);
-  const redacted = redactSecretsCounted(lines.join("\n\n"));
-  await writeFileAtomic(target, `${redacted.text}\n`);
-  await emitRedaction(telemetry, "wave.verify_log", redacted.count);
-
-  // Compact, typed failure envelopes for the next retry prompt (the .log stays for humans).
-  const envelopes = failureEnvelopesFromReceipt(receipt);
-  const jsonTarget = join(logsDir(repoRoot, runId), `wave-${wave}-verify.json`);
-  const redactedJson = redactSecretsCounted(`${JSON.stringify(envelopes, null, 2)}\n`);
-  await writeFileAtomic(jsonTarget, redactedJson.text);
-  await emitRedaction(telemetry, "wave.verify_json", redactedJson.count);
-  return target;
-}
-
-async function cleanupWorkers(
-  repoRoot: string,
-  entries: WorkerEntry[],
-  warnings: string[],
-  saved: { runId: string; baseSha: string }
-): Promise<void> {
-  for (const entry of entries) {
-    if (entry.launched) {
-      try {
-        // Keep the worker's commits before its branch is deleted.
-        await saveWorkerRef(repoRoot, saved.runId, entry, saved.baseSha);
-      } catch (error) {
-        warnings.push(
-          `Could not save worker commits of ${entry.branch}: ${errorMessage(error)}; kept the branch.`
-        );
-        continue;
-      }
-    }
-    try {
-      await removeWorktree(repoRoot, entry.worktreePath, true);
-    } catch {
-      try {
-        await access(entry.worktreePath);
-        warnings.push(`Could not remove worker worktree ${entry.worktreePath}`);
-      } catch {
-        // The worktree was never created; nothing to remove.
-      }
-    }
-    try {
-      const existing = (await gitOutput(repoRoot, ["branch", "--list", entry.branch])).trim();
-      if (existing) {
-        await gitOutput(repoRoot, ["branch", "-D", entry.branch]);
-      }
-    } catch (error) {
-      warnings.push(`Could not delete worker branch ${entry.branch}: ${errorMessage(error)}`);
-    }
-  }
-  try {
-    await gitOutput(repoRoot, ["worktree", "prune"]);
-  } catch {
-    // Prune is best-effort cleanup.
-  }
-}
-
 
 /**
  * Run exactly one wave. Workers start with `wave.fanoutStaggerMs` (5s by default);
