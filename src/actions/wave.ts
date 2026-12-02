@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { access, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { z } from "zod";
 import { defineAction, type ActionContext } from "./define-action.js";
 import { runVerify, type VerifyResult } from "./verify.js";
 import {
@@ -36,12 +35,12 @@ import {
   redactSecrets,
   redactSecretsCounted,
 } from "../guards/circuit-breaker.js";
-import { getHarness, harnessNames, type HarnessName } from "../harnesses/index.js";
-import { effectiveWorkerCount, type FreeMemReader } from "../scheduler/ram.js";
+import { getHarness, type HarnessName } from "../harnesses/index.js";
+import { effectiveWorkerCount } from "../scheduler/ram.js";
 import { applyHarnessCapabilities, resolveBuilderRole } from "../config/builder-role.js";
 import { parseRoleArgs } from "../config/role-args.js";
 import { pruneTools } from "../harnesses/tool-pruner.js";
-import type { HarnessCommand, HarnessResult } from "../harnesses/types.js";
+import type { HarnessResult } from "../harnesses/types.js";
 import {
   isInPlaceRun,
   logsDir,
@@ -58,340 +57,61 @@ import {
   type VerificationReceipt,
 } from "../state/store.js";
 import {
-  appendTelemetry,
   childTelemetryContext,
   createTelemetryContext,
   emitEvent,
   emitRedaction,
-  telemetryDirectory,
   type TelemetryContext,
 } from "../telemetry/index.js";
-import { buildClaudeTelemetryEnv, writeClaudeTelemetrySettings } from "../telemetry/claude-config.js";
-import { parseClaudeStream } from "../telemetry/claude-stream.js";
 import { startTelemetryReceiver, type TelemetryReceiver } from "../telemetry/receiver.js";
-import { copyTranscripts } from "../telemetry/transcripts.js";
+import {
+  DEFAULT_WAVE_DEPS,
+  assertSafeTaskId,
+  attemptIdentity,
+  attemptRoleFields,
+  claudeTelemetrySettingsPath,
+  commandOutput,
+  errorMessage,
+  gitIdentityArgs,
+  porcelainPaths,
+  prepareClaudeTelemetry,
+  readOptional,
+  recordClaudeAttempt,
+  redactPlannedCommand,
+  splitLines,
+  tail,
+  workerMcpConfigDir,
+  workerTimeoutSec,
+} from "../engine/util.js";
+import {
+  waveInputSchema,
+  type AttemptIdentity,
+  type ClaudeWorkerTelemetry,
+  type FailureDecision,
+  type FailureRecord,
+  type GuardTrip,
+  type WaveDeps,
+  type WaveInput,
+  type WavePlanEntry,
+  type WaveResult,
+  type WaveTaskOutcome,
+  type WaveTaskStatus,
+  type WaveVerifySummary,
+  type WorkerEntry,
+  type WorkerOutcome,
+} from "../engine/types.js";
 
-export const waveInputSchema = z
-  .object({
-    runId: z.string().min(1).optional(),
-    harness: z.enum(harnessNames).optional(),
-    /** Repeatable `--role` values: `<role>=<harness>:<model>[@<provider>]...`. */
-    roles: z.array(z.string().min(1)).optional(),
-    maxWorkers: z.coerce.number().int().positive().default(4),
-    dryRun: z.boolean().default(false),
-    /** Extra Markdown appended to the dynamic worker prompt suffix (for example a LOOPS.md body). */
-    promptSuffix: z.string().optional(),
-  })
-  .strict();
-
-export type WaveInput = z.infer<typeof waveInputSchema>;
-
-export type WaveTaskStatus = "completed" | "failed" | "blocked" | "skipped";
-
-/** Who ran an attempt. Recorded on every attempt event. */
-interface AttemptIdentity {
-  harness: HarnessName;
-  model: string;
-  provider?: string;
-}
-
-/** Role fields shared by `attempt.start`, `attempt.end`, and `attempt.metrics`. */
-function attemptRoleFields(identity: AttemptIdentity): Record<string, string> {
-  return {
-    role: "builder",
-    harness: identity.harness,
-    model: identity.model,
-    ...(identity.provider === undefined ? {} : { provider: identity.provider }),
-  };
-}
-
-/** Use the same identity on every event when the launch options already carry the model. */
-function attemptIdentity(options: {
-  harness: HarnessName;
-  model: string;
-  provider?: string;
-}): AttemptIdentity {
-  return {
-    harness: options.harness,
-    model: options.model,
-    ...(options.provider === undefined ? {} : { provider: options.provider }),
-  };
-}
-
-export interface WaveTaskOutcome {
-  taskId: string;
-  status: WaveTaskStatus;
-  reason?: string;
-  commitSha?: string;
-  failureHash?: string;
-}
-
-export interface WavePlanEntry {
-  taskId: string;
-  title: string;
-  worktreePath: string;
-  branch: string;
-  argv: { cmd: string; args: string[]; env?: Record<string, string> };
-}
-
-export interface WaveVerifySummary {
-  passed: boolean;
-  sha: string;
-  receiptPath: string;
-}
-
-export interface WaveResult {
-  runId: string;
-  wave: number | null;
-  harness: HarnessName;
-  dryRun: boolean;
-  /** Workers run in parallel after the RAM scheduler clamps `maxWorkers`. */
-  effectiveWorkers: number;
-  candidate: { worktreePath: string; branch: string; baseSha: string };
-  plan: WavePlanEntry[];
-  tasks: WaveTaskOutcome[];
-  integrated: string[];
-  verify: WaveVerifySummary | null;
-  currentWave: number;
-  passed: boolean;
-  action: "planned" | "none" | "advanced" | "failed" | "aborted";
-  abortReason?: string;
-  warnings: string[];
-}
-
-export interface WaveDeps {
-  /** Delay between worker starts. Defaults to `wave.fanoutStaggerMs` from config. */
-  staggerMs?: number;
-  delay: (ms: number) => Promise<void>;
-  /** Telemetry receiver factory; tests replace it to simulate a bind failure. */
-  startTelemetryReceiver?: typeof startTelemetryReceiver;
-  /** Free host RAM reader for the RAM scheduler. Defaults to `os.freemem`. */
-  freeMem?: FreeMemReader;
-}
-
-/** Claude worker telemetry for one wave; present only for harness claude with telemetry on. */
-interface ClaudeWorkerTelemetry {
-  /** Null when the receiver could not bind: no OTLP env and no hooks settings. */
-  receiver: TelemetryReceiver | null;
-  runDir: string;
-  content: boolean;
-}
-
-/** `<runDir>/telemetry/<taskId>-a<attempt>.settings.json`: the per-attempt hooks settings file. */
-function claudeTelemetrySettingsPath(runDir: string, taskId: string, attempt: number): string {
-  return join(runDir, "telemetry", `${taskId}-a${attempt}.settings.json`);
-}
-
-/** Write the hooks settings and build the OTLP env for one Claude attempt. Never throws. */
-async function prepareClaudeTelemetry(
-  telemetry: ClaudeWorkerTelemetry,
-  ctx: TelemetryContext,
-  taskId: string
-): Promise<{ telemetryEnv?: Record<string, string>; telemetrySettingsPath?: string }> {
-  const { receiver } = telemetry;
-  if (!receiver) {
-    return {};
-  }
-  const attempt = ctx.attempt ?? 1;
-  const settingsPath = claudeTelemetrySettingsPath(telemetry.runDir, taskId, attempt);
-  try {
-    await writeClaudeTelemetrySettings(settingsPath, { baseUrl: receiver.url, taskId, attempt });
-  } catch (error) {
-    await emitEvent(ctx, "telemetry.degraded", {
-      reason: "settings_write_failed",
-      error: errorMessage(error),
-    });
-    return {};
-  }
-  return {
-    telemetrySettingsPath: settingsPath,
-    telemetryEnv: buildClaudeTelemetryEnv({
-      endpoint: receiver.url,
-      token: receiver.token,
-      runId: ctx.runId,
-      taskId,
-      attempt,
-      wave: ctx.wave ?? 0,
-      content: telemetry.content,
-    }),
-  };
-}
-
-/**
- * After a Claude attempt: save redacted stdout under `raw/`, write `attempt.metrics`, and with
- * `telemetry.content` copy the transcripts the hooks reported. Never throws.
- */
-async function recordClaudeAttempt(
-  telemetry: ClaudeWorkerTelemetry,
-  ctx: TelemetryContext,
-  taskId: string,
-  result: HarnessResult,
-  identity: AttemptIdentity,
-  workerEnv?: Record<string, string>
-): Promise<void> {
-  if (ctx.enabled === false) {
-    return;
-  }
-  const attempt = ctx.attempt ?? 1;
-  const stdout = result.stdout ?? "";
-  try {
-    const rawDir = join(telemetryDirectory(ctx.repoRoot, ctx.runId), "raw");
-    await mkdir(rawDir, { recursive: true });
-    await writeFile(
-      join(rawDir, `w${ctx.wave ?? 0}-${taskId}-a${attempt}.stream.jsonl`),
-      stdout,
-      { encoding: "utf8", mode: 0o600 }
-    );
-  } catch {
-    // Telemetry never fails an attempt.
-  }
-  try {
-    await appendTelemetry(
-      ctx,
-      "attempts",
-      "attempt.metrics",
-      {
-        ...parseClaudeStream(stdout, { content: telemetry.content }),
-        ...attemptRoleFields(identity),
-      }
-    );
-    const { receiver } = telemetry;
-    if (receiver) {
-      // Hooks may still be in flight when the worker exits.
-      await receiver.flush();
-      if (telemetry.content) {
-        await copyTranscripts(ctx, receiver.transcripts(taskId, attempt), {
-          ...(workerEnv ? { env: workerEnv } : {}),
-        });
-      }
-    }
-  } catch {
-    // Telemetry never fails an attempt.
-  }
-}
-
-export const DEFAULT_WAVE_DEPS: WaveDeps = {
-  staggerMs: 5000,
-  delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+export { waveInputSchema, DEFAULT_WAVE_DEPS };
+export type {
+  WaveInput,
+  WaveDeps,
+  WorkerEntry,
+  WaveResult,
+  WaveTaskOutcome,
+  WavePlanEntry,
+  WaveVerifySummary,
+  WaveTaskStatus,
 };
-
-export interface WorkerEntry {
-  task: Task;
-  worktreePath: string;
-  branch: string;
-  prompt: string;
-  logPath: string;
-  /** Worker commits kept at `refs/loopsync/<runId>/<taskId>/a<attempt>` (set once saved). */
-  savedRef?: string;
-  /** True once the worker worktree was prepared and the harness was started. */
-  launched?: boolean;
-  /**
-   * In-place single-task wave: the worker runs in the candidate itself (the user's linked
-   * worktree) on its branch. loopsync never creates, removes, or deletes it.
-   */
-  direct?: boolean;
-  /** `ls-remote` output for a direct worker's branch before launch; a change means a push. */
-  remoteBaseline?: string;
-}
-
-interface WorkerOutcome {
-  task: Task;
-  ok: boolean;
-  commits: string[];
-  commitSha?: string;
-  changedPaths?: string[];
-  reason?: string;
-  failureHash?: string;
-  excerpt?: string;
-  /** Non-fatal notes, for example from tool pruning. */
-  warnings?: string[];
-  /** Post-exit worker guards that tripped. */
-  guardTrips?: GuardTrip[];
-  /** The failed attempt's dirty tree was committed so the next attempt can reuse it. */
-  savedForRetry?: boolean;
-}
-
-interface FailureRecord {
-  taskId: string;
-  failureHash: string;
-}
-
-/** Worker guards recorded as `guard.trip` events. */
-type WorkerGuard = "owned_path" | "protected_path" | "no_change" | "dirty" | "pushed";
-
-interface GuardTrip {
-  guard: WorkerGuard;
-  paths: string[];
-}
-
-/** What `applyFailures` decided for one failed task; becomes a `retry` or `circuit.abort` event. */
-interface FailureDecision {
-  taskId: string;
-  attempt: number;
-  failureHash: string;
-  decision: "retry" | "identical_failure_hash" | "max_retries";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** git errors carry stdout/stderr on the thrown object; keep the useful part. */
-function commandOutput(error: unknown): string {
-  if (error && typeof error === "object") {
-    const record = error as { stderr?: unknown; stdout?: unknown; message?: unknown };
-    if (typeof record.stderr === "string" && record.stderr.trim()) {
-      return record.stderr.trim();
-    }
-    if (typeof record.stdout === "string" && record.stdout.trim()) {
-      return record.stdout.trim();
-    }
-    if (typeof record.message === "string" && record.message.trim()) {
-      return record.message.trim();
-    }
-  }
-  return errorMessage(error);
-}
-
-function splitLines(output: string): string[] {
-  return output
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-/**
- * Paths from `git status --porcelain`. The first three columns are the status and a space,
- * so do not trim before `slice(3)`. For `R  old -> new`, keep the destination.
- */
-function porcelainPaths(output: string): string[] {
-  const paths: string[] = [];
-  for (const line of output.split("\n")) {
-    if (!line.trim()) {
-      continue;
-    }
-    const entry = line.slice(3);
-    const arrow = entry.lastIndexOf(" -> ");
-    paths.push(arrow >= 0 ? entry.slice(arrow + 4) : entry);
-  }
-  return paths;
-}
-
-async function readOptional(path: string): Promise<string> {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return "";
-    }
-    throw error;
-  }
-}
-
-function tail(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  return trimmed.length <= maxChars ? trimmed : trimmed.slice(trimmed.length - maxChars);
-}
 
 /** Failure envelopes from the previous candidate verification; empty when absent or invalid. */
 function parseFailureEnvelopes(text: string): FailureEnvelope[] {
@@ -434,14 +154,6 @@ function receiptFailureHash(receipt: VerificationReceipt): string {
   return createHash("sha256").update(basis).digest("hex").slice(0, 16);
 }
 
-function assertSafeTaskId(taskId: string): void {
-  if (!taskId || taskId === "." || taskId === ".." || !/^[A-Za-z0-9._-]+$/.test(taskId)) {
-    throw new Error(
-      `Task id must match [A-Za-z0-9._-]+ to name a worktree and branch (got ${JSON.stringify(taskId)})`
-    );
-  }
-}
-
 /** Static worker contract; part of the cache-stable prompt prefix (no ids, no timestamps). */
 function workerRules(): string {
   return [
@@ -464,7 +176,7 @@ function workerRules(): string {
  * dynamic suffix with the attempt number, last failure excerpts and budget.
  * No timestamps or run ids appear in the prompt.
  */
-async function buildWorkerPrompt(options: {
+export async function buildWorkerPrompt(options: {
   candidatePath: string;
   repoRoot: string;
   runId: string;
@@ -571,16 +283,6 @@ async function assertBranchNotPushed(
  * Run the post-exit worker guards from V1_DESIGN §2.6:
  * correct worktree toplevel, no remote push, ownedPaths, protected paths, and commits.
  */
-/** `-c user.*` fallback args when the repo has no committer identity configured. */
-async function gitIdentityArgs(cwd: string): Promise<string[]> {
-  let hasIdentity = true;
-  try {
-    hasIdentity = (await gitOutput(cwd, ["config", "user.email"])).trim().length > 0;
-  } catch {
-    hasIdentity = false;
-  }
-  return hasIdentity ? [] : ["-c", "user.name=loopsync", "-c", "user.email=loopsync@localhost"];
-}
 
 /**
  * Keep a worker branch's commits (those after `baseSha`) at
@@ -1032,29 +734,6 @@ async function runWorkerAttempt(
     : { ...outcome, result };
 }
 
-/** Per-worker MCP config directory; the task id is reduced to a safe single path segment. */
-function workerMcpConfigDir(mcpConfigDir: string, taskId: string): string {
-  return join(mcpConfigDir, taskId.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_"));
-}
-
-/**
- * `wave --dry-run` can print or copy the plan. Keep env names visible for debugging but hide
- * their values, and pass argv through the secret redactor (prompts and Codex inline env can
- * otherwise carry credentials).
- */
-function redactPlannedCommand(command: HarnessCommand): HarnessCommand {
-  return {
-    cmd: command.cmd,
-    args: command.args.map((arg) => redactSecrets(arg)),
-    ...(command.env
-      ? {
-          env: Object.fromEntries(
-            Object.keys(command.env).map((name) => [name, "<redacted>"])
-          ),
-        }
-      : {}),
-  };
-}
 
 /** Launch at most `maxWorkers` workers in parallel, with a stagger between starts. */
 export async function runWorkers(
@@ -1300,13 +979,6 @@ async function cleanupWorkers(
   }
 }
 
-function workerTimeoutSec(deadline: number, maxTaskSec: number): number {
-  const remainingSec = Math.floor((deadline - Date.now()) / 1000);
-  if (!Number.isFinite(remainingSec)) {
-    return maxTaskSec;
-  }
-  return Math.max(1, Math.min(maxTaskSec, remainingSec));
-}
 
 /**
  * Run exactly one wave. Workers start with `wave.fanoutStaggerMs` (5s by default);

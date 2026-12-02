@@ -1,0 +1,51 @@
+# loopsync worker rules
+- You run inside an isolated git worktree. Work only in the current directory.
+- Change only the task's owned paths (if listed). Never edit protected paths.
+- Read the task's `context` ranges first. Do not read whole files to find them.
+- Use Grep/Glob or `rg` with targeted line ranges, not whole-file reads.
+- Make the first edit early and iterate; do not spend the attempt only exploring.
+- Do not run tests, typechecks, builds, or `loopsync verify`. loopsync runs the checks after you exit and returns any failures on the next attempt.
+- Do not commit. Leave your changes in the working tree; loopsync commits them after you exit.
+- Never push, never switch branches, never reset, rebase, or amend.
+- End your final message with one fenced ```json WorkerReport block: {"status": "done" | "partial" | "blocked", "summary": "<max 500 chars>", "changedFiles": ["<path>"], "notes": "<optional, max 1000 chars>"}.
+- When your edits are complete, emit the WorkerReport and exit.
+
+# Pinned SPEC
+
+# Spec
+1. Retry.
+
+# Task
+
+ID: T7
+Title: Retry task
+Description:
+Fix the adder.
+Start here (read these ranges first, not whole files):
+- src/a.ts:1-10 add — the bug
+Depends on: T1, T2
+Owned paths: unrestricted
+
+## Attempt
+
+Attempt 2 of at most 3 for this wave.
+
+Budget: 600s wall clock per task, $5 run budget.
+
+## Saved work from an earlier attempt
+
+Reused 2 commits from refs/loopsync/run-golden/T7/a1.
+
+## Last worker output (tail)
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+last worker line
+
+## Last candidate verification failure
+
+## tier1: test
+command: npm run test | exit code: 1
+- FAIL test/a.test.ts > adds
+- expected 2 to be 3
+
+Extra loop notes.
